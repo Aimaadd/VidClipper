@@ -1,0 +1,58 @@
+# Deploys to AWS on pushes to main.
+# Prerequisites (one-time):
+#   1. terraform apply in infra/terraform (creates ECR repos, ECS services, etc.)
+#   2. An IAM role for GitHub OIDC with ECR push + ECS deploy permissions;
+#      set its ARN as the AWS_DEPLOY_ROLE_ARN repository variable.
+name: Deploy
+
+on:
+  push:
+    branches: [main, master]
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+  ECS_CLUSTER: vidclipper-prod
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    if: vars.AWS_DEPLOY_ROLE_ARN != ''
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+
+      - name: Build and push backend image
+        run: |
+          IMAGE=${{ steps.ecr.outputs.registry }}/vidclipper/backend
+          docker build -t $IMAGE:${{ github.sha }} -t $IMAGE:latest backend
+          docker push --all-tags $IMAGE
+
+      - name: Build and push frontend image
+        run: |
+          IMAGE=${{ steps.ecr.outputs.registry }}/vidclipper/frontend
+          docker build \
+            --build-arg NEXT_PUBLIC_API_URL=${{ vars.NEXT_PUBLIC_API_URL }} \
+            --build-arg NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=${{ vars.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY }} \
+            -t $IMAGE:${{ github.sha }} -t $IMAGE:latest frontend
+          docker push --all-tags $IMAGE
+
+      - name: Roll ECS services
+        run: |
+          for svc in api worker frontend; do
+            aws ecs update-service \
+              --cluster $ECS_CLUSTER \
+              --service $svc \
+              --force-new-deployment \
+              --no-cli-pager > /dev/null
+          done
