@@ -1,0 +1,69 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: vidclipper
+      POSTGRES_PASSWORD: vidclipper
+      POSTGRES_DB: vidclipper
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vidclipper"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  localstack:
+    # Pinned to the community release; newer "latest" images require a license token.
+    image: localstack/localstack:4
+    environment:
+      SERVICES: s3,sqs
+    ports:
+      - "4566:4566"
+    volumes:
+      - ./infra/localstack-init.sh:/etc/localstack/init/ready.d/init.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "awslocal sqs get-queue-url --queue-name vidclipper-jobs"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  api:
+    build: ./backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+    environment: &backend_env
+      DATABASE_URL: postgresql+psycopg://vidclipper:vidclipper@postgres:5432/vidclipper
+      AWS_ENDPOINT_URL: http://localstack:4566
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_REGION: us-east-1
+      S3_BUCKET: vidclipper-clips
+      SQS_QUEUE_URL: http://localstack:4566/000000000000/vidclipper-jobs
+      # Browser-reachable base URL for clips (CloudFront in prod, LocalStack here)
+      CLIP_CDN_BASE_URL: http://localhost:4566/vidclipper-clips
+      CORS_ORIGINS: http://localhost:3000
+    ports:
+      - "8000:8000"
+    command: >
+      sh -c "alembic upgrade head &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8000"
+
+  worker:
+    build: ./backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+    environment: *backend_env
+    command: python -m worker.main
+    restart: unless-stopped
+
+volumes:
+  pgdata:
