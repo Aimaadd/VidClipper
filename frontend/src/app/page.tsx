@@ -1,0 +1,59 @@
+"use client";
+
+import { useState } from "react";
+
+import { ClipEditor } from "@/components/ClipEditor";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { resolveVideo, type Video } from "@/lib/api";
+
+export default function Home() {
+  const [url, setUrl] = useState("");
+  const [video, setVideo] = useState<Video | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!url.trim()) return;
+    setLoading(true);
+    setError(null);
+    setVideo(null);
+    try {
+      setVideo(await resolveVideo(url.trim()));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load this video");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <main className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-4 py-12">
+      <div className="flex flex-col gap-2 text-center">
+        <h1 className="text-3xl font-bold tracking-tight">
+          Clip any moment. Skip the download.
+        </h1>
+        <p className="text-muted-foreground">
+          Paste a YouTube, Twitch or Kick link, pick your moment, and get a
+          shareable clip in seconds — no need to download the whole video.
+        </p>
+      </div>
+
+      <form onSubmit={submit} className="flex gap-2">
+        <Input
+          placeholder="https://www.youtube.com/watch?v=… or https://www.twitch.tv/videos/…"
+          value={url}
+          onChange={(e) => setUrl(e.target.value)}
+          disabled={loading}
+        />
+        <Button type="submit" disabled={loading || !url.trim()}>
+          {loading ? "Loading…" : "Load video"}
+        </Button>
+      </form>
+      {error && <p className="text-center text-sm text-destructive">{error}</p>}
+
+      {video && <ClipEditor key={video.id} video={video} />}
+    </main>
+  );
+}
