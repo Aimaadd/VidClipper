@@ -11,9 +11,66 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
+# Passed to yt-dlp's internal ffmpeg invocation (output args). veryfast keeps
+# re-encode latency reasonable on Fargate CPUs; +faststart moves the moov atom
+# to the front so clips are streamable before full download.
+FFMPEG_OUTPUT_ARGS = "ffmpeg_o:-preset veryfast -movflags +faststart"
+
+# Markers indicating the source can never be extracted, no matter how many
+# times we retry: the video is gone, gated, or the URL is not a video at all.
+# Matched case-insensitively against yt-dlp stderr. Anything not matched here
+# is treated as retryable (network blips, 403/429/5xx, fragment errors, DNS).
+_PERMANENT_ERROR_MARKERS: tuple[tuple[str, str], ...] = (
+    ("video unavailable", "Video unavailable"),
+    ("has been removed", "Video unavailable"),
+    ("has been deleted", "Video unavailable"),
+    ("no longer available", "Video unavailable"),
+    ("private video", "Video is private"),
+    ("members-only", "Video is members-only"),
+    ("members only", "Video is members-only"),
+    ("subscriber-only", "Video is subscriber-only"),
+    ("subscribers-only", "Video is subscriber-only"),
+    ("age-restricted", "Video is age-restricted"),
+    ("sign in to confirm your age", "Video is age-restricted"),
+    ("confirm your age", "Video is age-restricted"),
+    # Covers both "not available in your country" and yt-dlp's
+    # "The uploader has not made this video available in your country".
+    ("available in your country", "Video is not available in this region"),
+    ("blocked it in your country", "Video is not available in this region"),
+    ("geo restriction", "Video is not available in this region"),
+    ("geo-restricted", "Video is not available in this region"),
+    ("unsupported url", "Unsupported video URL"),
+    ("is not a valid url", "Unsupported video URL"),
+    ("does not exist", "Video does not exist"),
+)
+
 
 class ClipExtractionError(RuntimeError):
-    pass
+    """Extraction failed.
+
+    ``retryable`` drives SQS message handling in the worker: retryable errors
+    keep the message so the visibility timeout redelivers it; permanent errors
+    fail the job and delete the message. ``stderr_tail`` keeps the raw yt-dlp
+    stderr for logs only — it must never be stored in user-visible fields.
+    """
+
+    def __init__(self, message: str, *, retryable: bool = True, stderr_tail: str = ""):
+        super().__init__(message)
+        self.retryable = retryable
+        self.stderr_tail = stderr_tail
+
+
+def classify_extraction_error(stderr: str) -> tuple[bool, str]:
+    """Classify yt-dlp stderr into (retryable, sanitized reason).
+
+    Unknown errors default to retryable so transient provider hiccups get the
+    benefit of SQS redelivery; only clearly-permanent failures short-circuit.
+    """
+    lowered = stderr.lower()
+    for marker, reason in _PERMANENT_ERROR_MARKERS:
+        if marker in lowered:
+            return False, reason
+    return True, "Clip extraction failed, will retry"
 
 
 def extract_clip(
@@ -36,6 +93,7 @@ def extract_clip(
         "-f", "bv*[height<=1080]+ba/b[height<=1080]/b",
         "--merge-output-format", "mp4",
         "--remux-video", "mp4",
+        "--downloader-args", FFMPEG_OUTPUT_ARGS,
         "-o", output_template,
         source_url,
     ]
@@ -43,11 +101,14 @@ def extract_clip(
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired as exc:
-        raise ClipExtractionError("Clip extraction timed out") from exc
+        raise ClipExtractionError("Clip extraction timed out", retryable=True) from exc
 
     if proc.returncode != 0:
-        tail = "\n".join((proc.stderr or "").strip().splitlines()[-5:])
-        raise ClipExtractionError(f"yt-dlp failed:\n{tail}")
+        stderr = (proc.stderr or "").strip()
+        tail = "\n".join(stderr.splitlines()[-5:])
+        retryable, reason = classify_extraction_error(stderr)
+        logger.error("yt-dlp failed (retryable=%s): %s\nstderr tail:\n%s", retryable, reason, tail)
+        raise ClipExtractionError(reason, retryable=retryable, stderr_tail=tail)
 
     output = output_dir / "clip.mp4"
     if not output.exists():
