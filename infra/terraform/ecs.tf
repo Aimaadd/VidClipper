@@ -7,9 +7,17 @@ resource "aws_ecs_cluster" "main" {
   }
 }
 
+# Fargate Spot for cost savings on the worker fleet (see the worker service
+# below). Associating providers with the cluster does not affect the api and
+# frontend services, which keep launch_type = "FARGATE".
+resource "aws_ecs_cluster_capacity_providers" "main" {
+  cluster_name       = aws_ecs_cluster.main.name
+  capacity_providers = ["FARGATE", "FARGATE_SPOT"]
+}
+
 resource "aws_cloudwatch_log_group" "app" {
   name              = "/ecs/${local.name}"
-  retention_in_days = 30
+  retention_in_days = var.log_retention_days
 }
 
 # ---------- Security groups ----------
@@ -134,8 +142,14 @@ resource "aws_iam_role_policy" "worker_task" {
     Version = "2012-10-17"
     Statement = [
       {
-        Effect   = "Allow"
-        Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]
+        Effect = "Allow"
+        Action = [
+          "sqs:ReceiveMessage",
+          "sqs:DeleteMessage",
+          "sqs:GetQueueAttributes",
+          # Visibility heartbeat during long jobs (P1-9).
+          "sqs:ChangeMessageVisibility",
+        ]
         Resource = [aws_sqs_queue.jobs.arn]
       },
       {
@@ -407,7 +421,25 @@ resource "aws_ecs_service" "worker" {
   cluster         = aws_ecs_cluster.main.id
   task_definition = aws_ecs_task_definition.worker.arn
   desired_count   = var.worker_min_count
-  launch_type     = "FARGATE"
+
+  # Mostly Fargate Spot (~70% cheaper) with an on-demand floor. base = 1 on
+  # FARGATE keeps at least one interruption-proof task; beyond that, tasks are
+  # placed 3:1 Spot:on-demand. Spot interruptions are safe for this workload:
+  # a mid-job kill leaves the SQS message in flight, the visibility timeout
+  # expires, the message redelivers, and the worker's idempotency guard
+  # resumes/or-restarts the job cleanly (P0-4/P1-9 semantics).
+  # capacity_provider_strategy and launch_type are mutually exclusive, hence
+  # no launch_type here (api/frontend keep plain FARGATE).
+  capacity_provider_strategy {
+    capacity_provider = "FARGATE"
+    weight            = 1
+    base              = 1
+  }
+
+  capacity_provider_strategy {
+    capacity_provider = "FARGATE_SPOT"
+    weight            = 3
+  }
 
   network_configuration {
     subnets         = module.vpc.private_subnets
@@ -417,6 +449,8 @@ resource "aws_ecs_service" "worker" {
   lifecycle {
     ignore_changes = [desired_count] # managed by autoscaling
   }
+
+  depends_on = [aws_ecs_cluster_capacity_providers.main]
 }
 
 resource "aws_ecs_service" "frontend" {

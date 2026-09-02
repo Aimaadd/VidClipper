@@ -23,15 +23,23 @@ variable "az_count" {
   default = 2
 }
 
+# Image tags exist only to seed the FIRST task definition revision. After the
+# initial apply, CI (deploy.yml) registers new revisions pinned to immutable
+# ${GITHUB_SHA} tags and rolls the services; Terraform does not manage
+# rollouts. Push a "bootstrap" tag once before the first apply (or set these
+# to any existing SHA tag). Re-applying with the default after CI has deployed
+# would register a revision pointing back at the bootstrap image — set these
+# to the currently deployed SHA before applying if that matters.
 variable "api_image_tag" {
-  description = "Docker image tag for the API/worker image in ECR"
+  description = "Bootstrap-only image tag for the API/worker image in ECR; CI manages rollouts thereafter (P1-11)"
   type        = string
-  default     = "latest"
+  default     = "bootstrap"
 }
 
 variable "frontend_image_tag" {
-  type    = string
-  default = "latest"
+  description = "Bootstrap-only image tag for the frontend image in ECR; CI manages rollouts thereafter (P1-11)"
+  type        = string
+  default     = "bootstrap"
 }
 
 variable "api_cpu" {
@@ -100,6 +108,18 @@ variable "cors_origins" {
 
 variable "clip_retention_days" {
   description = "Days before clips are deleted from S3"
+  type        = number
+  default     = 30
+}
+
+variable "alert_email" {
+  description = "Email address subscribed to the alerts SNS topic. Empty skips the subscription (the topic still exists so alarms have a target). The recipient must confirm the subscription email before notifications flow."
+  type        = string
+  default     = ""
+}
+
+variable "log_retention_days" {
+  description = "CloudWatch log retention for ECS app logs"
   type        = number
   default     = 30
 }

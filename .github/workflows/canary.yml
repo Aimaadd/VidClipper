@@ -1,0 +1,107 @@
+# Extractor canary (P1-1 CI half): nightly per-platform probe of the real
+# yt-dlp pipeline. Extractor breakage (site changes, bot checks) is the #1
+# operational risk and is invisible until users hit it — a red nightly run
+# here means the extractor broke, independent of any deploy.
+#
+# Self-contained: no AWS access, no secrets. Runs the same code paths the
+# API (app.ytdlp.fetch_metadata) and worker (worker.clipper.extract_clip) use.
+name: Extractor Canary
+
+on:
+  schedule:
+    - cron: "23 4 * * *" # nightly, 04:23 UTC
+  workflow_dispatch:
+
+env:
+  # Stable, never-going-away target: "Me at the zoo", the first YouTube video.
+  CANARY_URL_YOUTUBE: https://www.youtube.com/watch?v=jNQXAC9IVRw
+  # TODO: replace both placeholders with a long-lived highlight/VOD on an
+  # official channel (Twitch VODs expire; pick a permanent highlight). Until
+  # then the twitch/kick jobs run but do not fail the workflow (see
+  # continue-on-error below).
+  CANARY_URL_TWITCH: https://www.twitch.tv/videos/REPLACE_WITH_STABLE_HIGHLIGHT_ID
+  CANARY_URL_KICK: https://kick.com/REPLACE_CHANNEL/videos/REPLACE_WITH_STABLE_VOD_ID
+
+jobs:
+  canary:
+    name: ${{ matrix.platform }}
+    runs-on: ubuntu-latest
+    # Placeholder-URL platforms must not fail the nightly run yet; flip
+    # experimental to false once a stable URL is in place.
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: youtube
+            url_var: CANARY_URL_YOUTUBE
+            experimental: false
+          - platform: twitch
+            url_var: CANARY_URL_TWITCH
+            experimental: true
+          - platform: kick
+            url_var: CANARY_URL_KICK
+            experimental: true
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
+      # Installs the same yt-dlp the app pins; its console script lands on
+      # PATH via the setup-python bin dir.
+      - name: Install backend dependencies
+        run: pip install -r backend/requirements.txt
+
+      - name: Log tool versions
+        run: |
+          yt-dlp --version
+          ffmpeg -version | head -n 1
+          ffprobe -version | head -n 1
+
+      - name: Metadata probe (fetch_metadata)
+        working-directory: backend
+        env:
+          TARGET_URL: ${{ env[matrix.url_var] }}
+        run: |
+          python -c '
+          import os
+          from app.ytdlp import fetch_metadata
+
+          meta = fetch_metadata(os.environ["TARGET_URL"], timeout=60)
+          assert meta.get("id"), "metadata missing id"
+          assert meta.get("duration"), "metadata missing duration"
+          print("ok: id=%s duration=%ss title=%r"
+                % (meta["id"], meta["duration"], meta.get("title")))
+          '
+
+      - name: Extraction probe (real 5s clip + ffprobe assert)
+        working-directory: backend
+        env:
+          TARGET_URL: ${{ env[matrix.url_var] }}
+        run: |
+          python -c '
+          import json, os, subprocess, tempfile
+          from pathlib import Path
+          from worker.clipper import extract_clip
+
+          tmp = Path(tempfile.mkdtemp(prefix="canary-"))
+          out = extract_clip(os.environ["TARGET_URL"], 1.0, 6.0, tmp, timeout=300)
+          size = out.stat().st_size
+          assert size > 0, "extracted clip is empty"
+
+          probe = subprocess.run(
+              ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+               "-of", "json", str(out)],
+              capture_output=True, text=True, timeout=60, check=True)
+          duration = float(json.loads(probe.stdout)["format"]["duration"])
+          assert 3.0 <= duration <= 10.0, "unexpected clip duration: %ss" % duration
+          print("ok: %s (%d bytes, %.2fs)" % (out, size, duration))
+          '

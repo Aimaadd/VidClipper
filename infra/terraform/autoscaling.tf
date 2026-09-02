@@ -44,6 +44,9 @@ resource "aws_cloudwatch_metric_alarm" "dlq_not_empty" {
   threshold           = 1
   comparison_operator = "GreaterThanOrEqualToThreshold"
 
+  alarm_actions = [aws_sns_topic.alerts.arn]
+  ok_actions    = [aws_sns_topic.alerts.arn]
+
   dimensions = {
     QueueName = aws_sqs_queue.jobs_dlq.name
   }

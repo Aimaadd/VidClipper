@@ -1,8 +1,23 @@
 # Deploys to AWS on pushes to main.
+#
+# Deploy integrity (P1-11): images are pushed ONLY under the immutable
+# ${GITHUB_SHA} tag (the ECR repos reject tag overwrites), and every deploy
+# registers new task definition revisions pinned to that tag. There is no
+# :latest anywhere, so what ran when is always answerable from the task
+# definition history.
+#
+# Rollback: redeploy any previous good SHA — re-run its Deploy workflow run
+# (or push a revert). The images are still in ECR (lifecycle keeps the last
+# 20), so the rollback simply re-registers a revision pointing at that
+# immutable tag and rolls the services onto it.
+#
 # Prerequisites (one-time):
 #   1. terraform apply in infra/terraform (creates ECR repos, ECS services, etc.)
 #   2. An IAM role for GitHub OIDC with ECR push + ECS deploy permissions;
 #      set its ARN as the AWS_DEPLOY_ROLE_ARN repository variable.
+#      SECURITY: scope the role's trust policy to this repository AND branch,
+#      e.g. condition "token.actions.githubusercontent.com:sub" equals
+#      "repo:<org>/<repo>:ref:refs/heads/main" — not a repo-wide wildcard.
 name: Deploy
 
 on:
@@ -34,27 +49,64 @@ jobs:
 
       - name: Build and push backend image
         run: |
-          IMAGE=${{ steps.ecr.outputs.registry }}/vidclipper/backend
-          docker build -t $IMAGE:${{ github.sha }} -t $IMAGE:latest backend
-          docker push --all-tags $IMAGE
+          IMAGE=${{ steps.ecr.outputs.registry }}/vidclipper/backend:${{ github.sha }}
+          docker build -t "$IMAGE" backend
+          docker push "$IMAGE"
 
       - name: Build and push frontend image
         run: |
-          IMAGE=${{ steps.ecr.outputs.registry }}/vidclipper/frontend
+          IMAGE=${{ steps.ecr.outputs.registry }}/vidclipper/frontend:${{ github.sha }}
           docker build \
             --build-arg NEXT_PUBLIC_API_URL=${{ vars.NEXT_PUBLIC_API_URL }} \
             --build-arg NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=${{ vars.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY }} \
-            -t $IMAGE:${{ github.sha }} -t $IMAGE:latest frontend
-          docker push --all-tags $IMAGE
+            -t "$IMAGE" frontend
+          docker push "$IMAGE"
+
+      # For each service, take the latest ACTIVE task definition (which
+      # carries the env/secrets/roles Terraform manages), swap in the
+      # SHA-tagged image, and register it as a new revision. Everything else
+      # is preserved, so Terraform-driven config changes and CI-driven image
+      # rollouts compose instead of clobbering each other.
+      - name: Register task definitions pinned to ${{ github.sha }}
+        id: taskdefs
+        run: |
+          set -euo pipefail
+
+          register_revision() {
+            local family="$1" image="$2"
+            aws ecs describe-task-definition \
+              --task-definition "$family" \
+              --query 'taskDefinition' \
+              --output json \
+            | jq --arg image "$image" '
+                .containerDefinitions[0].image = $image
+                | del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
+                      .compatibilities, .registeredAt, .registeredBy)' \
+            > /tmp/taskdef.json
+            aws ecs register-task-definition \
+              --cli-input-json file:///tmp/taskdef.json \
+              --query 'taskDefinition.taskDefinitionArn' \
+              --output text
+          }
+
+          BACKEND_IMAGE=${{ steps.ecr.outputs.registry }}/vidclipper/backend:${{ github.sha }}
+          FRONTEND_IMAGE=${{ steps.ecr.outputs.registry }}/vidclipper/frontend:${{ github.sha }}
+
+          API_TD=$(register_revision "$ECS_CLUSTER-api" "$BACKEND_IMAGE")
+          WORKER_TD=$(register_revision "$ECS_CLUSTER-worker" "$BACKEND_IMAGE")
+          FRONTEND_TD=$(register_revision "$ECS_CLUSTER-frontend" "$FRONTEND_IMAGE")
+
+          echo "Registered: $API_TD"
+          echo "Registered: $WORKER_TD"
+          echo "Registered: $FRONTEND_TD"
+
+          echo "api=$API_TD" >> "$GITHUB_OUTPUT"
+          echo "worker=$WORKER_TD" >> "$GITHUB_OUTPUT"
+          echo "frontend=$FRONTEND_TD" >> "$GITHUB_OUTPUT"
 
       # Apply DB migrations before rolling services so new code never runs
-      # against an old schema. Runs `alembic upgrade head` as a one-off task.
-      #
-      # ASSUMPTION: `run-task` launches the latest REGISTERED revision of
-      # vidclipper-prod-api, whose image is pinned to the mutable :latest tag —
-      # which now points at the backend image pushed above. If deploys ever
-      # move to immutable per-SHA tags (P1-11), this step must register a new
-      # task definition revision first.
+      # against an old schema. Runs `alembic upgrade head` as a one-off task
+      # against the NEW api revision (this SHA's image and migrations).
       - name: Run database migrations
         run: |
           set -euo pipefail
@@ -70,7 +122,7 @@ jobs:
           TASK_ARN=$(aws ecs run-task \
             --cluster "$ECS_CLUSTER" \
             --launch-type FARGATE \
-            --task-definition vidclipper-prod-api \
+            --task-definition "${{ steps.taskdefs.outputs.api }}" \
             --network-configuration "$NETWORK_CONFIG" \
             --overrides '{"containerOverrides":[{"name":"api","command":["alembic","upgrade","head"]}]}' \
             --started-by github-deploy \
@@ -90,12 +142,22 @@ jobs:
           fi
           echo "Migrations applied."
 
-      - name: Roll ECS services
+      # Pointing each service at its new revision starts a rolling deployment;
+      # no --force-new-deployment needed (the task definition change is the
+      # deployment trigger).
+      - name: Roll ECS services onto the new revisions
         run: |
-          for svc in api worker frontend; do
+          set -euo pipefail
+          for entry in \
+            "api=${{ steps.taskdefs.outputs.api }}" \
+            "worker=${{ steps.taskdefs.outputs.worker }}" \
+            "frontend=${{ steps.taskdefs.outputs.frontend }}"; do
+            svc="${entry%%=*}"
+            taskdef="${entry#*=}"
+            echo "Updating service $svc -> $taskdef"
             aws ecs update-service \
-              --cluster $ECS_CLUSTER \
-              --service $svc \
-              --force-new-deployment \
+              --cluster "$ECS_CLUSTER" \
+              --service "$svc" \
+              --task-definition "$taskdef" \
               --no-cli-pager > /dev/null
           done
