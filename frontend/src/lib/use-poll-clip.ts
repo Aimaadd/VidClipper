@@ -33,11 +33,14 @@ export interface PollClipResult {
  * Poll results are keyed to the `createdClip` object they originated from,
  * so passing a new clip automatically discards stale results and restarts.
  *
- * `fetchClip` is injectable for tests; it defaults to the real API call.
+ * `fetchClip` is injectable for tests and alternate endpoints (e.g. the
+ * share page polls by slug); it defaults to the real API call. `intervalMs`
+ * overrides the polling cadence.
  */
 export function usePollClip(
   createdClip: Clip | null,
   fetchClip: (id: string) => Promise<Clip> = getClip,
+  intervalMs: number = POLL_INTERVAL_MS,
 ): PollClipResult {
   const [polled, setPolled] = useState<{ source: Clip; latest: Clip } | null>(
     null,
@@ -68,10 +71,10 @@ export function usePollClip(
       } catch {
         // transient polling error; keep trying until the cutoff
       }
-    }, POLL_INTERVAL_MS);
+    }, intervalMs);
 
     return () => clearInterval(interval);
-  }, [createdClip, fetchClip]);
+  }, [createdClip, fetchClip, intervalMs]);
 
   const clip =
     polled && createdClip && polled.source === createdClip

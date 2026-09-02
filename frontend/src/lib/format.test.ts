@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { formatTime, parseTime } from "@/lib/format";
+import type { ClipStatus } from "@/lib/api";
+import {
+  STATUS_LABELS,
+  formatTime,
+  parseTime,
+  sliderLargeStep,
+} from "@/lib/format";
 
 describe("formatTime", () => {
   it.each([
@@ -30,5 +36,43 @@ describe("parseTime", () => {
     ["1:99", 159],
   ])("parseTime(%j) -> %j", (input, expected) => {
     expect(parseTime(input)).toBe(expected);
+  });
+});
+
+describe("STATUS_LABELS", () => {
+  it.each([
+    ["queued", "Queued"],
+    ["processing", "Processing"],
+    ["completed", "Ready"],
+    ["failed", "Failed"],
+  ] satisfies [ClipStatus, string][])(
+    "maps %s to %s",
+    (status, label) => {
+      expect(STATUS_LABELS[status]).toBe(label);
+    },
+  );
+
+  it("covers every clip status", () => {
+    expect(Object.keys(STATUS_LABELS).sort()).toEqual([
+      "completed",
+      "failed",
+      "processing",
+      "queued",
+    ]);
+  });
+});
+
+describe("sliderLargeStep", () => {
+  it.each([
+    // Short videos never step finer than 5 seconds.
+    [0, 5],
+    [60, 5],
+    [499, 5],
+    // ~1% of the duration once videos are long enough.
+    [600, 6],
+    [3600, 36],
+    [7 * 3600, 252],
+  ])("sliderLargeStep(%d) -> %d", (duration, expected) => {
+    expect(sliderLargeStep(duration)).toBe(expected);
   });
 });

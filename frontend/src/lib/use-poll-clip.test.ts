@@ -130,6 +130,20 @@ describe("usePollClip", () => {
     expect(fetchClip).toHaveBeenCalledTimes(callsAtCutoff);
   });
 
+  it("polls at a custom interval when one is provided", async () => {
+    const fetchClip = vi.fn().mockResolvedValue(makeClip("processing"));
+    renderHook(() => usePollClip(initialClip, fetchClip, 3_000));
+
+    await advance(POLL_INTERVAL_MS);
+    expect(fetchClip).not.toHaveBeenCalled();
+
+    await advance(1_000);
+    expect(fetchClip).toHaveBeenCalledTimes(1);
+
+    await advance(3_000);
+    expect(fetchClip).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps polling through transient fetch errors", async () => {
     const fetchClip = vi
       .fn()

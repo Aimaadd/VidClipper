@@ -3,6 +3,7 @@
 import Image from "next/image";
 import { useCallback, useRef, useState } from "react";
 
+import { IndeterminateProgress } from "@/components/IndeterminateProgress";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -13,7 +14,12 @@ import { YouTubePlayer } from "@/components/players/YouTubePlayer";
 import type { PlayerHandle } from "@/components/players/types";
 import { createClip, type Clip, type Video } from "@/lib/api";
 import { useAuthToken } from "@/lib/auth-context";
-import { formatTime, parseTime } from "@/lib/format";
+import {
+  STATUS_LABELS,
+  formatTime,
+  parseTime,
+  sliderLargeStep,
+} from "@/lib/format";
 import { usePollClip } from "@/lib/use-poll-clip";
 
 const MAX_CLIP_SECONDS = 300;
@@ -115,16 +121,29 @@ export function ClipEditor({ video }: Props) {
       )}
 
       <Card>
-        <CardContent className="flex flex-col gap-4 pt-6">
-          <Slider
-            min={0}
-            max={Math.ceil(duration)}
-            step={1}
-            value={range}
-            onValueChange={(v) => {
-              if (Array.isArray(v)) applyRange([v[0], v[1]]);
-            }}
-          />
+        <CardContent className="flex flex-col gap-5 pt-6">
+          <div className="flex flex-col gap-1.5">
+            <Slider
+              className="pt-6"
+              min={0}
+              max={Math.ceil(duration)}
+              step={1}
+              largeStep={sliderLargeStep(duration)}
+              value={range}
+              formatLabel={(v) => formatTime(v)}
+              getThumbAriaLabel={(index) =>
+                index === 0 ? "Clip start time" : "Clip end time"
+              }
+              onValueChange={(v) => {
+                if (Array.isArray(v)) applyRange([v[0], v[1]]);
+              }}
+            />
+            <div className="flex justify-between text-xs text-muted-foreground tabular-nums">
+              <span>0:00</span>
+              <span>{formatTime(duration)}</span>
+            </div>
+          </div>
+
           <div className="flex flex-wrap items-end gap-4">
             <label className="flex flex-col gap-1 text-sm">
               Start
@@ -150,22 +169,6 @@ export function ClipEditor({ video }: Props) {
                 onBlur={(e) => commitTimeText("end", e.target.value)}
               />
             </label>
-            {hasEmbed && (
-              <>
-                <Button variant="outline" onClick={() => setFromPlayhead("start")}>
-                  Start at Playhead
-                </Button>
-                <Button variant="outline" onClick={() => setFromPlayhead("end")}>
-                  End at Playhead
-                </Button>
-                <Button
-                  variant="ghost"
-                  onClick={() => playerRef.current?.seekTo(start)}
-                >
-                  Preview Start
-                </Button>
-              </>
-            )}
             <div className="ml-auto text-sm text-muted-foreground tabular-nums">
               Clip length: {formatTime(clipLength)}
               {clipLength > MAX_CLIP_SECONDS && (
@@ -175,19 +178,52 @@ export function ClipEditor({ video }: Props) {
               )}
             </div>
           </div>
-          <Button
-            onClick={submit}
-            disabled={creating || clipLength <= 0 || clipLength > MAX_CLIP_SECONDS}
-          >
-            {creating ? "Submitting…" : `Create ${formatTime(clipLength)} Clip`}
-          </Button>
-          <div aria-live="polite">
-            {error && <p className="text-sm text-destructive">{error}</p>}
+
+          {hasEmbed && (
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setFromPlayhead("start")}
+              >
+                Start at Playhead
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setFromPlayhead("end")}
+              >
+                End at Playhead
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => playerRef.current?.seekTo(start)}
+              >
+                Preview Start
+              </Button>
+            </div>
+          )}
+
+          <div className="flex flex-col gap-2 border-t pt-5">
+            <Button
+              onClick={submit}
+              disabled={creating || clipLength <= 0 || clipLength > MAX_CLIP_SECONDS}
+            >
+              {creating ? "Submitting…" : `Create ${formatTime(clipLength)} Clip`}
+            </Button>
+            <div aria-live="polite">
+              {error && <p className="text-sm text-destructive">{error}</p>}
+            </div>
           </div>
+
+          {clip && (
+            <div className="border-t pt-5">
+              <ClipProgress clip={clip} timedOut={timedOut} />
+            </div>
+          )}
         </CardContent>
       </Card>
-
-      {clip && <ClipProgress clip={clip} timedOut={timedOut} />}
     </div>
   );
 }
@@ -207,84 +243,86 @@ function ClipProgress({ clip, timedOut }: { clip: Clip; timedOut: boolean }) {
   };
 
   return (
-    <Card>
-      <CardContent className="flex flex-col gap-3 pt-6">
-        <div className="flex items-center gap-2" aria-live="polite">
-          <Badge
-            variant={
-              clip.status === "completed"
-                ? "default"
-                : clip.status === "failed"
-                  ? "destructive"
-                  : "secondary"
-            }
-          >
-            {clip.status}
-          </Badge>
-          {pending && !timedOut && (
-            <span className="text-sm text-muted-foreground">
-              Extracting your clip — this usually takes a few seconds…
-            </span>
-          )}
-        </div>
-
-        {pending && timedOut && (
-          <>
-            <p className="text-sm text-muted-foreground">
-              This is taking longer than expected. Your clip is still being
-              processed — check back later.
-            </p>
-            <div className="flex flex-wrap gap-2">
-              <Button variant="outline" onClick={copyShareLink}>
-                <span aria-live="polite">
-                  {copied ? "Copied" : "Copy Share Link"}
-                </span>
-              </Button>
-              <Button
-                variant="ghost"
-                nativeButton={false}
-                render={<a href={`/c/${clip.share_slug}`} target="_blank" />}
-              >
-                Open Share Page
-              </Button>
-            </div>
-          </>
+    <div className="flex flex-col gap-3">
+      <div className="flex items-center gap-2" aria-live="polite">
+        <Badge
+          variant={
+            clip.status === "completed"
+              ? "default"
+              : clip.status === "failed"
+                ? "destructive"
+                : "secondary"
+          }
+        >
+          {STATUS_LABELS[clip.status]}
+        </Badge>
+        {pending && !timedOut && (
+          <span className="text-sm text-muted-foreground">
+            Extracting your clip — this usually takes a few seconds…
+          </span>
         )}
+      </div>
 
-        {clip.status === "failed" && (
-          <p className="text-sm text-destructive">{clip.error ?? "Clip failed"}</p>
-        )}
+      {pending && !timedOut && (
+        <IndeterminateProgress label="Clip processing" />
+      )}
 
-        {clip.status === "completed" && clip.clip_url && (
-          <>
-            <video
-              src={clip.clip_url}
-              controls
-              className="aspect-video w-full rounded-lg bg-black"
-            />
-            <div className="flex flex-wrap gap-2">
-              <Button
-                nativeButton={false}
-                render={<a href={clip.clip_url} download />}
-              >
-                Download MP4
-              </Button>
-              <Button variant="outline" onClick={copyShareLink}>
-                <span aria-live="polite">
-                  {copied ? "Copied" : "Copy Share Link"}
-                </span>
-              </Button>
-              <Button
-                variant="ghost"
-                nativeButton={false}
-                render={<a href={`/c/${clip.share_slug}`} target="_blank" />}
-              >
-                Open Share Page
-              </Button>
-            </div>
-          </>
-        )}
-      </CardContent>
-    </Card>
+      {pending && timedOut && (
+        <>
+          <p className="text-sm text-muted-foreground">
+            This is taking longer than expected. Your clip is still being
+            processed — check back later.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" onClick={copyShareLink}>
+              <span aria-live="polite">
+                {copied ? "Copied" : "Copy Share Link"}
+              </span>
+            </Button>
+            <Button
+              variant="ghost"
+              nativeButton={false}
+              render={<a href={`/c/${clip.share_slug}`} target="_blank" />}
+            >
+              Open Share Page
+            </Button>
+          </div>
+        </>
+      )}
+
+      {clip.status === "failed" && (
+        <p className="text-sm text-destructive">{clip.error ?? "Clip failed"}</p>
+      )}
+
+      {clip.status === "completed" && clip.clip_url && (
+        <>
+          <video
+            src={clip.clip_url}
+            controls
+            className="aspect-video w-full rounded-lg bg-black"
+          />
+          <div className="flex flex-wrap gap-2">
+            <Button
+              nativeButton={false}
+              render={<a href={clip.clip_url} download />}
+            >
+              Download MP4
+            </Button>
+            <Button variant="outline" onClick={copyShareLink}>
+              <span aria-live="polite">
+                {copied ? "Copied" : "Copy Share Link"}
+              </span>
+            </Button>
+            <Button
+              variant="ghost"
+              nativeButton={false}
+              render={<a href={`/c/${clip.share_slug}`} target="_blank" />}
+            >
+              Open Share Page
+            </Button>
+          </div>
+        </>
+      )}
+    </div>
   );
 }

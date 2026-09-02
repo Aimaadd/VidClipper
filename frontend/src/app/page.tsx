@@ -62,6 +62,17 @@ export default function Home() {
         )}
       </div>
 
+      {loading && (
+        // Silhouette of the editor that replaces it once the video resolves.
+        <div className="flex flex-col gap-6" aria-hidden="true">
+          <div className="flex flex-col gap-2">
+            <div className="h-5 w-2/3 animate-pulse rounded bg-muted" />
+            <div className="h-4 w-1/3 animate-pulse rounded bg-muted" />
+          </div>
+          <div className="aspect-video w-full animate-pulse rounded-lg bg-muted" />
+        </div>
+      )}
+
       {video && <ClipEditor key={video.id} video={video} />}
     </main>
   );

@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { listMyClips, type Clip } from "@/lib/api";
 import { useAuthToken } from "@/lib/auth-context";
-import { formatTime } from "@/lib/format";
+import { STATUS_LABELS, formatTime } from "@/lib/format";
 
 export default function HistoryPage() {
   const { isSignedIn, getToken } = useAuthToken();
@@ -37,6 +37,22 @@ export default function HistoryPage() {
         </p>
       )}
       {error && <p className="text-destructive">{error}</p>}
+      {isSignedIn && !clips && !error && (
+        // Loading skeletons matching the clip row layout.
+        <div className="flex flex-col gap-6" aria-hidden="true">
+          {[0, 1, 2].map((i) => (
+            <Card key={i}>
+              <CardContent className="flex items-center justify-between gap-4 pt-6">
+                <div className="flex min-w-0 grow flex-col gap-2">
+                  <div className="h-4 w-1/2 animate-pulse rounded bg-muted" />
+                  <div className="h-3.5 w-2/3 animate-pulse rounded bg-muted" />
+                </div>
+                <div className="h-5 w-16 shrink-0 animate-pulse rounded-full bg-muted" />
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      )}
       {isSignedIn && clips && clips.length === 0 && (
         <p className="text-muted-foreground">
           No clips yet —{" "}
@@ -69,7 +85,7 @@ export default function HistoryPage() {
                       : "secondary"
                 }
               >
-                {clip.status}
+                {STATUS_LABELS[clip.status]}
               </Badge>
               {clip.status === "completed" && (
                 <Link

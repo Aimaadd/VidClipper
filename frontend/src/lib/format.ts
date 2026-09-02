@@ -1,3 +1,21 @@
+import type { ClipStatus } from "@/lib/api";
+
+/** Human-facing labels for clip statuses. Use wherever a status renders. */
+export const STATUS_LABELS: Record<ClipStatus, string> = {
+  queued: "Queued",
+  processing: "Processing",
+  completed: "Ready",
+  failed: "Failed",
+};
+
+/**
+ * Keyboard large-step (Shift+Arrow / PageUp/PageDown) for the timeline
+ * slider: ~1% of the video, but never finer than 5 seconds.
+ */
+export function sliderLargeStep(durationSeconds: number): number {
+  return Math.max(5, Math.round(durationSeconds / 100));
+}
+
 export function formatTime(totalSeconds: number): string {
   const s = Math.max(0, Math.floor(totalSeconds));
   const h = Math.floor(s / 3600);

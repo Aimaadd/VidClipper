@@ -25,6 +25,8 @@ export interface Clip {
   clip_url: string | null;
   created_at: string;
   video: Video;
+  /** Optional: set by the API once lifecycle expiry is tracked server-side. */
+  expired?: boolean;
 }
 
 export class ApiError extends Error {

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <style>
+    .bracket { stroke: #0a0a0a; }
+    .play { fill: #d73337; }
+    @media (prefers-color-scheme: dark) {
+      .bracket { stroke: #fafafa; }
+      .play { fill: #f2716a; }
+    }
+  </style>
+  <g class="bracket" fill="none" stroke-width="3" stroke-linecap="square">
+    <path d="M10 4.5H5.5V27.5H10" />
+    <path d="M22 4.5H26.5V27.5H22" />
+  </g>
+  <path class="play" d="M13 10.5L23 16L13 21.5Z" />
+</svg>

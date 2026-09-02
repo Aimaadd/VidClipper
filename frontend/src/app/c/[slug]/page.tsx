@@ -2,6 +2,9 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { BrandMark } from "@/components/BrandMark";
+import { SharedClipPlayer } from "@/components/SharedClipPlayer";
+import { ShareProcessing } from "@/components/ShareProcessing";
 import { Button } from "@/components/ui/button";
 import { API_URL, type Clip } from "@/lib/api";
 import { formatTime } from "@/lib/format";
@@ -10,18 +13,35 @@ interface PageProps {
   params: Promise<{ slug: string }>;
 }
 
-async function fetchClip(slug: string): Promise<Clip | null> {
-  const res = await fetch(`${API_URL}/api/clips/share/${slug}`, {
-    cache: "no-store",
-  });
-  if (!res.ok) return null;
-  return res.json();
+type ShareFetchResult =
+  | { kind: "found"; clip: Clip }
+  | { kind: "not-found" }
+  | { kind: "unavailable" };
+
+async function fetchClip(slug: string): Promise<ShareFetchResult> {
+  try {
+    const res = await fetch(`${API_URL}/api/clips/share/${slug}`, {
+      cache: "no-store",
+    });
+    if (res.status === 404) return { kind: "not-found" };
+    if (!res.ok) return { kind: "unavailable" };
+    return { kind: "found", clip: await res.json() };
+  } catch {
+    // API unreachable — render a branded error state instead of a 500.
+    return { kind: "unavailable" };
+  }
+}
+
+/** Expired via the API flag, or completed but the file is gone (S3 lifecycle). */
+function isExpired(clip: Clip): boolean {
+  return clip.expired === true || (clip.status === "completed" && !clip.clip_url);
 }
 
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
   const { slug } = await params;
-  const clip = await fetchClip(slug);
-  if (!clip) return { title: "Clip not found — VidClipper" };
+  const result = await fetchClip(slug);
+  if (result.kind !== "found") return { title: "Clip not found — VidClipper" };
+  const clip = result.clip;
 
   const title = clip.video.title
     ? `Clip from “${clip.video.title}” — VidClipper`
@@ -50,10 +70,47 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   };
 }
 
+function StatusPage({
+  title,
+  message,
+}: {
+  title: string;
+  message: string;
+}) {
+  return (
+    <main className="mx-auto flex w-full max-w-3xl flex-col items-center gap-4 px-4 py-24 text-center">
+      <BrandMark className="size-8 text-muted-foreground" />
+      <h1 className="text-2xl font-bold tracking-tight text-balance">{title}</h1>
+      <p className="max-w-md text-muted-foreground text-balance">{message}</p>
+      <Button nativeButton={false} render={<Link href="/" />}>
+        Clip Your Own Moment
+      </Button>
+    </main>
+  );
+}
+
 export default async function SharePage({ params }: PageProps) {
   const { slug } = await params;
-  const clip = await fetchClip(slug);
-  if (!clip) notFound();
+  const result = await fetchClip(slug);
+  if (result.kind === "not-found") notFound();
+  if (result.kind === "unavailable") {
+    return (
+      <StatusPage
+        title="This Clip Isn't Loading"
+        message="Something went wrong on our side. Refresh in a moment — or make a clip of your own."
+      />
+    );
+  }
+
+  const clip = result.clip;
+  if (isExpired(clip)) {
+    return (
+      <StatusPage
+        title="This Clip Has Expired"
+        message="Shared clips are kept for a limited time, but the source video is still out there — clip it again in seconds."
+      />
+    );
+  }
 
   return (
     <main className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-12">
@@ -69,49 +126,25 @@ export default async function SharePage({ params }: PageProps) {
       </div>
 
       {clip.status === "completed" && clip.clip_url ? (
-        <>
-          {/* muted is required for autoplay to work under browser policies */}
-          <video
-            src={clip.clip_url}
-            controls
-            autoPlay
-            muted
-            playsInline
-            className="aspect-video w-full rounded-lg bg-black"
-          />
-          <div className="flex gap-2">
-            <Button
-              nativeButton={false}
-              render={<a href={clip.clip_url} download />}
-            >
-              Download MP4
-            </Button>
-            <Button
-              variant="outline"
-              nativeButton={false}
-              render={
-                <a href={clip.video.source_url} target="_blank" rel="noopener" />
-              }
-            >
-              Watch the full video
-            </Button>
-          </div>
-        </>
+        <SharedClipPlayer clip={clip} />
       ) : clip.status === "failed" ? (
         <p className="text-destructive">This clip could not be created.</p>
       ) : (
-        <p className="text-muted-foreground">
-          This clip is still processing — check back in a few seconds.
-        </p>
+        <ShareProcessing clip={clip} />
       )}
 
-      <p className="text-sm text-muted-foreground">
-        Made with{" "}
-        <Link href="/" className="underline">
-          VidClipper
-        </Link>{" "}
-        — clip any moment from YouTube, Twitch and Kick.
-      </p>
+      <div className="mt-2 flex flex-col items-start gap-3 border-t pt-6 sm:flex-row sm:items-center sm:justify-between">
+        <p className="text-sm text-muted-foreground">
+          Made with VidClipper — clip any moment from YouTube, Twitch and Kick.
+        </p>
+        <Button
+          variant="secondary"
+          nativeButton={false}
+          render={<Link href="/" />}
+        >
+          Clip Your Own Moment
+        </Button>
+      </div>
     </main>
   );
 }
