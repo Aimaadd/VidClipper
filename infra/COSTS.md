@@ -13,13 +13,35 @@ order-of-magnitude planning numbers, not a bill forecast.
 | ALB | base $0.0225/hr + LCUs | ~$20 |
 | ECS api | 2× 0.5 vCPU / 1 GB on-demand Fargate | ~$36 |
 | ECS frontend | 2× 0.25 vCPU / 0.5 GB on-demand Fargate | ~$18 |
-| ECS worker | min 1× 1 vCPU / 2 GB (base task on-demand) | ~$36 |
+| ECS worker | min 1× 2 vCPU / 4 GB (base task on-demand) | ~$72 |
 | S3 + CloudFront | 30-day clip lifecycle, low traffic | ~$1–5 |
 | SQS / ECR / Secrets Manager / CloudWatch | 30-day logs, 20-image ECR cap | ~$3–8 |
 
-**Total: roughly $200/month before video traffic.** Variable cost per clip is
+**Total: roughly $235/month before video traffic.** Variable cost per clip is
 dominated by NAT data processing (~$0.01–0.02/clip) and worker scale-out
 compute.
+
+## Vertical clips + captions (faster-whisper)
+
+The 9:16 vertical-render feature with burned-in captions changes worker
+economics; these are the heavy, paid-tier jobs:
+
+- **Worker task is now 2 vCPU / 4 GB** (was 1 vCPU / 2 GB): whisper
+  transcription plus a full re-encode run on CPU. The base on-demand task
+  roughly doubles to ~$72/month (reflected in the table above).
+- **Higher per-clip CPU time:** a vertical+caption clip transcribes the audio
+  (faster-whisper "small", int8) and re-encodes the video instead of stream
+  copying, so each job burns several times the task-seconds of a plain clip —
+  scale-out compute per clip rises accordingly. Plain 16:9 clips keep the
+  cheap stream-copy path.
+- **Bigger image:** the whisper model (~0.5 GB) is baked into the backend
+  image at build time (no runtime HuggingFace download). ECR storage per
+  image grows but stays capped by the 20-image lifecycle policy (~$1–3/month
+  extra); ECR pulls from ECS in-region are free, though task cold starts pull
+  a larger image.
+- **Spot still applies:** the 3:1 Spot:on-demand strategy is unchanged, so
+  scaled-out vertical-render capacity still costs ~a third of on-demand.
+  Mid-transcription interruptions remain safe via SQS redelivery.
 
 ## Levers (cheapest first, no architecture changes)
 

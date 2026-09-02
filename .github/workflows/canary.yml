@@ -108,3 +108,43 @@ jobs:
           assert 3.0 <= duration <= 22.0, "unexpected clip duration: %ss" % duration
           print("ok: %s mode=%s (%d bytes, %.2fs)" % (out, result.mode, size, duration))
           '
+
+      # Caption-model probe (vertical-render feature). Deliberately a
+      # lightweight check for now: backend/worker/render.py (the ffmpeg 9:16
+      # composition) has NOT merged yet, so a full vertical render cannot be
+      # exercised from CI today. This step instead verifies the exact cold
+      # path the worker will take: faster-whisper imports, the configured
+      # model size loads on CPU with int8, and a real (silent) transcribe
+      # runs through CTranslate2.
+      #
+      # TODO(vertical-render): once backend/worker/render.py merges, replace
+      # this with a full probe on $TARGET_URL — extract a 5s clip, render it
+      # with a small render_spec (layout "fill", captions enabled), and
+      # ffprobe-assert the output is 1080x1920 with an audio stream.
+      #
+      # Runs only in the youtube job: the check is platform-independent, and
+      # youtube is the matrix entry that actually fails the workflow
+      # (experimental: false).
+      - name: Caption model probe (faster-whisper loads)
+        if: matrix.platform == 'youtube'
+        env:
+          # Keep in step with the WHISPER_MODEL build ARG in backend/Dockerfile.
+          WHISPER_MODEL: small
+        run: |
+          # Transitional: faster-whisper is not in backend/requirements.txt on
+          # main yet (parallel workstream adds it). Install it here only if
+          # missing; drop this line once requirements.txt pins it, so the
+          # canary never overrides the pinned version.
+          python -c 'import faster_whisper' 2>/dev/null || pip install faster-whisper
+          ffmpeg -hide_banner -loglevel error -f lavfi -i anullsrc=r=16000:cl=mono -t 1 /tmp/canary-silence.wav
+          python -c '
+          import os
+          from faster_whisper import WhisperModel
+
+          size = os.environ["WHISPER_MODEL"]
+          model = WhisperModel(size, device="cpu", compute_type="int8")
+          segments, info = model.transcribe("/tmp/canary-silence.wav")
+          list(segments)  # generator: force the actual decode to run
+          print("ok: faster-whisper %r loaded (cpu/int8), transcribe ran"
+                % size)
+          '

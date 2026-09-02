@@ -52,14 +52,20 @@ variable "api_memory" {
   default = 1024
 }
 
+# 2 vCPU / 4 GB (a valid Fargate combination: 2048 CPU allows 4096–16384 MB)
+# for the vertical-render + caption feature: those jobs run faster-whisper
+# transcription plus a full 9:16 re-encode on CPU, roughly doubling the
+# per-job compute vs the old stream-copy-dominated workload. The default
+# 20 GiB Fargate ephemeral storage is untouched — model weights ship in the
+# image and 5-minute-max clips stay far below it.
 variable "worker_cpu" {
   type    = number
-  default = 1024
+  default = 2048
 }
 
 variable "worker_memory" {
   type    = number
-  default = 2048
+  default = 4096
 }
 
 variable "worker_min_count" {
