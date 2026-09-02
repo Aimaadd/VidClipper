@@ -1,5 +1,9 @@
+import type { RenderSpec } from "@/lib/render-spec";
+
 export const API_URL =
   process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+
+export type { RenderSpec } from "@/lib/render-spec";
 
 export type Platform = "youtube" | "twitch" | "kick";
 export type ClipStatus = "queued" | "processing" | "completed" | "failed";
@@ -74,6 +78,7 @@ export function createClip(
   startSeconds: number,
   endSeconds: number,
   token?: string | null,
+  renderSpec?: RenderSpec | null,
 ): Promise<Clip> {
   return request<Clip>(
     "/api/clips",
@@ -83,10 +88,21 @@ export function createClip(
         video_id: videoId,
         start_seconds: startSeconds,
         end_seconds: endSeconds,
+        // Omitted entirely for the original 16:9 stream-copy path.
+        ...(renderSpec ? { render_spec: renderSpec } : {}),
       }),
     },
     token,
   );
+}
+
+/**
+ * URL of a JPEG of the source frame at time t, used as the backdrop for
+ * drawing crop regions. Whole seconds only, so scrubbing hits the cache.
+ */
+export function frameUrl(videoId: string, tSeconds: number): string {
+  const t = Math.max(0, Math.floor(tSeconds));
+  return `${API_URL}/api/videos/${videoId}/frame?t=${t}`;
 }
 
 export function getClip(clipId: string, token?: string | null): Promise<Clip> {

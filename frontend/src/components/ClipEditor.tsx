@@ -4,6 +4,7 @@ import Image from "next/image";
 import { useCallback, useRef, useState } from "react";
 
 import { IndeterminateProgress } from "@/components/IndeterminateProgress";
+import { OutputSettings } from "@/components/OutputSettings";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -14,6 +15,12 @@ import { YouTubePlayer } from "@/components/players/YouTubePlayer";
 import type { PlayerHandle } from "@/components/players/types";
 import { createClip, getClip, type Clip, type Video } from "@/lib/api";
 import { useAuthToken } from "@/lib/auth-context";
+import {
+  defaultOutputState,
+  isOutputReady,
+  renderSpecFromState,
+  type OutputState,
+} from "@/lib/render-spec";
 import {
   STATUS_LABELS,
   formatTime,
@@ -41,6 +48,7 @@ export function ClipEditor({ video }: Props) {
   const [createdClip, setCreatedClip] = useState<Clip | null>(null);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [output, setOutput] = useState<OutputState>(defaultOutputState);
   const { getToken } = useAuthToken();
   // Owned clips are only readable by their owner: every poll must carry the
   // auth token, or signed-in users' status checks 404 forever.
@@ -83,7 +91,14 @@ export function ClipEditor({ video }: Props) {
     setCreatedClip(null);
     try {
       const token = await getToken();
-      const created = await createClip(video.id, start, end, token);
+      // Null render spec = the original 16:9 stream-copy path.
+      const created = await createClip(
+        video.id,
+        start,
+        end,
+        token,
+        renderSpecFromState(output),
+      );
       setCreatedClip(created);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to create clip");
@@ -211,16 +226,31 @@ export function ClipEditor({ video }: Props) {
             </div>
           )}
 
+          <div className="border-t pt-5">
+            <OutputSettings
+              videoId={video.id}
+              startSeconds={start}
+              value={output}
+              onChange={setOutput}
+            />
+          </div>
+
           <div className="flex flex-col gap-2 border-t pt-5">
             <Button
               onClick={submit}
-              disabled={creating || clipLength <= 0 || clipLength > MAX_CLIP_SECONDS}
+              disabled={
+                creating ||
+                clipLength <= 0 ||
+                clipLength > MAX_CLIP_SECONDS ||
+                !isOutputReady(output)
+              }
             >
               {creating ? "Submitting…" : `Create ${formatTime(clipLength)} Clip`}
             </Button>
             <p className="text-center text-xs text-muted-foreground">
-              Clips keep original quality and may include a few extra seconds
-              around your selection.
+              {output.mode === "vertical"
+                ? "Vertical clips are re-encoded to 1080×1920 and take a little longer to process."
+                : "Clips keep original quality and may include a few extra seconds around your selection."}
             </p>
             <div aria-live="polite">
               {error && <p className="text-sm text-destructive">{error}</p>}
