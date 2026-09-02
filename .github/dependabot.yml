@@ -1,0 +1,19 @@
+# Weekly dependency bumps. The yt-dlp pin is the critical one: bump PRs
+# trigger CI, and the nightly canary (canary.yml) catches extractor breakage —
+# together they gate yt-dlp upgrades instead of letting them ship silently.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /backend
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

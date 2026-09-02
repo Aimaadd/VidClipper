@@ -129,6 +129,8 @@ def _set_job_state(clip_job_id: str, status: ClipStatus, error: str | None) -> N
         if clip is not None:
             clip.status = status
             clip.error = error
+            if status == ClipStatus.failed:
+                clip.completed_at = datetime.now(timezone.utc)
             db.commit()
 
 
@@ -154,6 +156,8 @@ def process_job(clip_job_id: str, receive_count: int = 1) -> MessageOutcome:
 
         clip.status = ClipStatus.processing
         clip.error = None
+        if clip.processing_started_at is None:
+            clip.processing_started_at = datetime.now(timezone.utc)
         db.commit()
         source_url = clip.video.source_url
         platform = clip.video.platform.value
@@ -209,6 +213,7 @@ def process_job(clip_job_id: str, receive_count: int = 1) -> MessageOutcome:
             if clip is not None:
                 clip.status = ClipStatus.completed
                 clip.s3_key = s3_key
+                clip.completed_at = datetime.now(timezone.utc)
                 db.commit()
         summary["outcome"] = "completed"
         logger.info(
@@ -279,6 +284,7 @@ def run_reconciliation_sweep() -> None:
         for job in stale_processing:
             job.status = ClipStatus.failed
             job.error = "Processing timed out"
+            job.completed_at = now
             logger.warning("Sweep: failed stale processing job %s", job.id)
 
         db.commit()

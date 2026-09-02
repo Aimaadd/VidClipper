@@ -8,16 +8,19 @@ P3 polish/defense-in-depth. Each task lists the audits that raised it and its
 dependencies. Constraint honored throughout: no architecture rewrite — all fixes
 stay within Next.js / FastAPI / SQS / S3 / CloudFront / ECS Fargate / Terraform.
 
-## Status — wave 1 completed 2026-09-02
+## Status — waves 1–2 completed 2026-09-02
 
 DONE: P0-1 (cert-gated HTTPS; HSTS pending), P0-2 (migrations in deploy),
-P0-3 (app-level rate limits; WAF backstop pending), P0-4 (retry semantics),
-P0-5 (sweep + poll cutoff), P0-7 (resolve hardening), P0-8 step 1 (veryfast +
-faststart), P0-9 (font fix), P1-7 (non-root), P1-10 (S3 endpoint),
-P1-12 (pool sizing). PARTIAL: P1-3 (102 backend + 23 frontend tests in CI;
-tiers 2–3 open), P1-6 (worker errors sanitized; resolve/share exposure open).
-OPEN: P0-6, P0-8 step 2, P1-1, P1-2, P1-4, P1-5, P1-8, P1-9, P1-11, P1-13,
-P1-14, P1-15, P1-16, all P2/P3.
+P0-3 (app-level rate limits; WAF backstop pending), P0-4, P0-5, P0-7,
+P0-8 (stream-copy default + re-encode fallback), P0-9, P1-2, P1-4, P1-5
+(azp/race/startup warning + prod Terraform guard), P1-6, P1-7, P1-9, P1-10,
+P1-11 (state-bucket bootstrap pending AWS), P1-12, P1-13, P1-14, P1-15,
+P1-16, P2-1.
+PARTIAL: P1-1 (pin + nightly CI canary + dependabot done; prod-side canary
+metric open), P1-3 (tier 1 done, 173 backend + 37 frontend tests in CI;
+tiers 2–3 = P2-11), P1-8 (JOB_SUMMARY logs, phase timestamps, SNS-wired
+alarms done; CloudWatch EMF metrics open).
+OPEN: P0-6 (YouTube PO tokens — last P0), remaining P2/P3.
 
 ---
 

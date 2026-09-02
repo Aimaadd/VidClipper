@@ -342,6 +342,14 @@ resource "aws_ecs_task_definition" "api" {
   execution_role_arn       = aws_iam_role.execution.arn
   task_role_arn            = aws_iam_role.api_task.arn
 
+  lifecycle {
+    # Auth must never be silently disabled in production (BACKLOG P1-5).
+    precondition {
+      condition     = var.environment != "prod" || var.clerk_issuer != ""
+      error_message = "clerk_issuer must be set when environment is \"prod\" — deploying without it disables authentication entirely."
+    }
+  }
+
   container_definitions = jsonencode([{
     name             = "api"
     image            = "${aws_ecr_repository.backend.repository_url}:${var.api_image_tag}"
