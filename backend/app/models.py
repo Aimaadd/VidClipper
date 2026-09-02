@@ -59,6 +59,9 @@ class Video(Base):
     thumbnail_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     channel: Mapped[str | None] = mapped_column(String(256), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # Last successful yt-dlp metadata fetch; rows fresher than the resolve
+    # cache TTL are served without re-running yt-dlp.
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     clips: Mapped[list["ClipJob"]] = relationship(back_populates="video")
 

@@ -28,6 +28,21 @@ class Settings(BaseSettings):
     max_clip_seconds: int = 300
     max_source_duration_seconds: int = 6 * 60 * 60
 
+    # Rate limiting / abuse controls (per-process; see app/ratelimit.py)
+    rate_limit_resolve_per_minute: int = 10  # per IP
+    rate_limit_anon_clips_per_hour: int = 10  # per IP
+    rate_limit_authed_clips_per_hour: int = 60  # per user
+    max_active_clip_jobs_per_user: int = 3  # queued + processing
+
+    # Resolve hardening
+    resolve_cache_ttl_seconds: int = 900  # serve videos.resolved_at rows this fresh without yt-dlp
+    ytdlp_metadata_timeout_seconds: int = 10
+    ytdlp_metadata_concurrency: int = 4  # max concurrent yt-dlp metadata subprocesses per process
+
+    # DB pool sizing (API process; worker configures its own engine)
+    db_pool_size: int = 5
+    db_max_overflow: int = 5
+
 
 @lru_cache
 def get_settings() -> Settings:
