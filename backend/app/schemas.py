@@ -36,6 +36,8 @@ class ClipOut(BaseModel):
     end_seconds: float
     error: str | None
     clip_url: str | None = None
+    # True when the clip outlived the S3 retention window; clip_url is None.
+    expired: bool = False
     created_at: datetime
     video: VideoOut
 
