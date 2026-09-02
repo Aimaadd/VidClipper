@@ -186,21 +186,99 @@ resource "aws_lb_target_group" "frontend" {
   }
 }
 
-# HTTP only until an ACM certificate + domain are configured; then add a
-# 443 listener with the cert and turn this into a redirect.
+# HTTPS is gated on an ACM certificate (var.acm_certificate_arn):
+#   - unset: port 80 forwards to the app (pre-launch behavior, unchanged)
+#   - set:   port 443 serves TLS and port 80 is a 301 redirect to HTTPS
+locals {
+  https_enabled = var.acm_certificate_arn != ""
+
+  # Canonical origin for browsers. Drives CORS defaults (and can be reused for
+  # anything else that needs the public URL).
+  public_base_url = local.https_enabled ? "https://${var.domain_name}" : "http://${aws_lb.main.dns_name}"
+
+  cors_origins = var.cors_origins != "" ? var.cors_origins : local.public_base_url
+}
+
 resource "aws_lb_listener" "http" {
   load_balancer_arn = aws_lb.main.arn
   port              = 80
   protocol          = "HTTP"
 
+  # Exactly one of these dynamic blocks renders, keyed on https_enabled.
+  dynamic "default_action" {
+    for_each = local.https_enabled ? [] : [1]
+    content {
+      type             = "forward"
+      target_group_arn = aws_lb_target_group.frontend.arn
+    }
+  }
+
+  dynamic "default_action" {
+    for_each = local.https_enabled ? [1] : []
+    content {
+      type = "redirect"
+      redirect {
+        port        = "443"
+        protocol    = "HTTPS"
+        status_code = "HTTP_301"
+      }
+    }
+  }
+}
+
+# Only exists while the ALB is HTTP-only. Once HTTPS is enabled the port-80
+# default action is a blanket 301 redirect, which also covers /api/* and
+# /healthz, so this rule becomes redundant and is removed.
+resource "aws_lb_listener_rule" "api" {
+  count = local.https_enabled ? 0 : 1
+
+  listener_arn = aws_lb_listener.http.arn
+  priority     = 10
+
+  condition {
+    path_pattern {
+      values = ["/api/*", "/healthz"]
+    }
+  }
+
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.api.arn
+  }
+}
+
+# Preserve state addressing from before the rule became conditional.
+moved {
+  from = aws_lb_listener_rule.api
+  to   = aws_lb_listener_rule.api[0]
+}
+
+resource "aws_lb_listener" "https" {
+  count = local.https_enabled ? 1 : 0
+
+  load_balancer_arn = aws_lb.main.arn
+  port              = 443
+  protocol          = "HTTPS"
+  ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+  certificate_arn   = var.acm_certificate_arn
+
   default_action {
     type             = "forward"
     target_group_arn = aws_lb_target_group.frontend.arn
   }
+
+  lifecycle {
+    precondition {
+      condition     = var.domain_name != ""
+      error_message = "domain_name must be set when acm_certificate_arn is set (it is used for the public base URL and CORS defaults)."
+    }
+  }
 }
 
-resource "aws_lb_listener_rule" "api" {
-  listener_arn = aws_lb_listener.http.arn
+resource "aws_lb_listener_rule" "api_https" {
+  count = local.https_enabled ? 1 : 0
+
+  listener_arn = aws_lb_listener.https[0].arn
   priority     = 10
 
   condition {
@@ -224,7 +302,7 @@ locals {
     { name = "SQS_QUEUE_URL", value = aws_sqs_queue.jobs.url },
     { name = "CLIP_CDN_BASE_URL", value = "https://${aws_cloudfront_distribution.clips.domain_name}" },
     { name = "CLERK_ISSUER", value = var.clerk_issuer },
-    { name = "CORS_ORIGINS", value = var.cors_origins },
+    { name = "CORS_ORIGINS", value = local.cors_origins },
   ]
 
   backend_secrets = [
@@ -294,7 +372,7 @@ resource "aws_ecs_task_definition" "frontend" {
     image            = "${aws_ecr_repository.frontend.repository_url}:${var.frontend_image_tag}"
     essential        = true
     portMappings     = [{ containerPort = 3000, protocol = "tcp" }]
-    environment      = [{ name = "NEXT_PUBLIC_API_URL", value = "http://${aws_lb.main.dns_name}" }]
+    environment      = [{ name = "NEXT_PUBLIC_API_URL", value = local.public_base_url }]
     logConfiguration = local.log_config
   }])
 }
@@ -319,7 +397,9 @@ resource "aws_ecs_service" "api" {
     container_port   = 8000
   }
 
-  depends_on = [aws_lb_listener.http]
+  # ECS rejects services whose target group is not yet attached to an LB;
+  # in HTTPS mode the api target group is attached via the 443 rule.
+  depends_on = [aws_lb_listener.http, aws_lb_listener_rule.api, aws_lb_listener_rule.api_https]
 }
 
 resource "aws_ecs_service" "worker" {
@@ -357,5 +437,6 @@ resource "aws_ecs_service" "frontend" {
     container_port   = 3000
   }
 
-  depends_on = [aws_lb_listener.http]
+  # In HTTPS mode the frontend target group is attached via the 443 listener.
+  depends_on = [aws_lb_listener.http, aws_lb_listener.https]
 }

@@ -47,6 +47,49 @@ jobs:
             -t $IMAGE:${{ github.sha }} -t $IMAGE:latest frontend
           docker push --all-tags $IMAGE
 
+      # Apply DB migrations before rolling services so new code never runs
+      # against an old schema. Runs `alembic upgrade head` as a one-off task.
+      #
+      # ASSUMPTION: `run-task` launches the latest REGISTERED revision of
+      # vidclipper-prod-api, whose image is pinned to the mutable :latest tag —
+      # which now points at the backend image pushed above. If deploys ever
+      # move to immutable per-SHA tags (P1-11), this step must register a new
+      # task definition revision first.
+      - name: Run database migrations
+        run: |
+          set -euo pipefail
+
+          # Reuse the api service's subnets + security groups for the one-off
+          # task; describe-services returns the exact shape run-task expects.
+          NETWORK_CONFIG=$(aws ecs describe-services \
+            --cluster "$ECS_CLUSTER" \
+            --services api \
+            --query 'services[0].networkConfiguration' \
+            --output json)
+
+          TASK_ARN=$(aws ecs run-task \
+            --cluster "$ECS_CLUSTER" \
+            --launch-type FARGATE \
+            --task-definition vidclipper-prod-api \
+            --network-configuration "$NETWORK_CONFIG" \
+            --overrides '{"containerOverrides":[{"name":"api","command":["alembic","upgrade","head"]}]}' \
+            --started-by github-deploy \
+            --query 'tasks[0].taskArn' \
+            --output text)
+          echo "Migration task started: $TASK_ARN"
+
+          aws ecs wait tasks-stopped --cluster "$ECS_CLUSTER" --tasks "$TASK_ARN"
+
+          RESULT=$(aws ecs describe-tasks --cluster "$ECS_CLUSTER" --tasks "$TASK_ARN")
+          EXIT_CODE=$(echo "$RESULT" | jq -r '.tasks[0].containers[] | select(.name == "api") | .exitCode // "missing"')
+          if [ "$EXIT_CODE" != "0" ]; then
+            echo "::error::Migration task failed (container exit code: $EXIT_CODE)"
+            echo "Stopped reason: $(echo "$RESULT" | jq -r '.tasks[0].stoppedReason // "unknown"')"
+            echo "Container reason: $(echo "$RESULT" | jq -r '.tasks[0].containers[] | select(.name == "api") | .reason // "none"')"
+            exit 1
+          fi
+          echo "Migrations applied."
+
       - name: Roll ECS services
         run: |
           for svc in api worker frontend; do

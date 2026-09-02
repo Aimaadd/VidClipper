@@ -18,3 +18,16 @@ module "vpc" {
 
   enable_dns_hostnames = true
 }
+
+# Gateway endpoints are free and keep S3 traffic (clip uploads, ECR image
+# layers) off the NAT gateway, which bills $0.045/GB processed.
+resource "aws_vpc_endpoint" "s3" {
+  vpc_id            = module.vpc.vpc_id
+  service_name      = "com.amazonaws.${var.aws_region}.s3"
+  vpc_endpoint_type = "Gateway"
+  route_table_ids   = module.vpc.private_route_table_ids
+
+  tags = {
+    Name = "${local.name}-s3"
+  }
+}

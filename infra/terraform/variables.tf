@@ -74,6 +74,18 @@ variable "db_username" {
   default = "vidclipper"
 }
 
+variable "domain_name" {
+  description = "Public domain for the app (e.g. vidclipper.example.com). Required when acm_certificate_arn is set; used to build the public HTTPS base URL."
+  type        = string
+  default     = ""
+}
+
+variable "acm_certificate_arn" {
+  description = "ACM certificate ARN for the ALB HTTPS listener. When empty, the ALB serves plain HTTP on port 80 (pre-launch behavior); when set, a 443 listener is created and port 80 becomes a 301 redirect."
+  type        = string
+  default     = ""
+}
+
 variable "clerk_issuer" {
   description = "Clerk issuer URL (empty disables auth verification)"
   type        = string
@@ -81,9 +93,9 @@ variable "clerk_issuer" {
 }
 
 variable "cors_origins" {
-  description = "Comma-separated allowed origins for the API"
+  description = "Comma-separated allowed origins for the API. Leave empty to default to the public base URL (https://<domain_name> when a certificate is configured, otherwise the ALB's HTTP URL)."
   type        = string
-  default     = "https://vidclipper.example.com"
+  default     = ""
 }
 
 variable "clip_retention_days" {
