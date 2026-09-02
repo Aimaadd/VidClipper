@@ -22,6 +22,21 @@ User flow:
 
 Fast clipping without downloading entire multi-hour videos.
 
+## Vertical clips and captions
+
+Beyond the original 16:9 clip, users can render a vertical 9:16 clip for
+TikTok/Reels/Shorts:
+
+- Layout templates: split (facecam over gameplay), picture-in-picture,
+  blurred-background fill, and full crop.
+- Users position the facecam/gameplay crop regions manually on a preview
+  frame of the source (no computer vision needed).
+- Optional burned-in auto-captions, transcribed on-worker with
+  faster-whisper (CPU, no GPU), styled via presets.
+
+Vertical/caption clips are always a re-encode (they cannot stream-copy), so
+they are heavier and are the natural paid-tier feature.
+
 ## Constraints
 
 - Maximum clip duration: 5 minutes.

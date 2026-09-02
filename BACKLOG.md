@@ -45,6 +45,35 @@ judge both passed the current state at the P1 bar):
 No P0 or P1 items remain. Test state: 188 backend + 37 frontend in CI,
 lint/build/terraform validate green.
 
+## Feature — vertical 9:16 clips + auto-captions (2026-09-02)
+
+Added StreamLadder-style vertical output with burned-in captions. Verified
+end-to-end through the live stack: 1080x1920 H.264/AAC clip with blurred-fill
+layout and faster-whisper captions rendered from a real YouTube source.
+
+- Shared contract: backend/app/rendering.py (RenderSpec: layout
+  split/pip/fill/crop, normalized region rects, caption presets); ClipJob
+  gained a render_spec JSON column (migration 0004). Null spec keeps the
+  original 16:9 stream-copy path unchanged.
+- Worker: backend/worker/render.py (ffmpeg filtergraph per layout) +
+  captions.py (faster-whisper transcription + styled .ass burn-in), routed
+  from clipper.py; JOB_SUMMARY extended.
+- API: create_clip stores/validates render_spec; new rate-limited
+  GET /api/videos/{id}/frame preview-frame endpoint for the region editor.
+- Frontend: Output section (Original vs Vertical), layout picker, drag/resize
+  region editor over the preview frame, captions toggle + presets;
+  render-spec geometry in src/lib/render-spec.ts (unit-tested).
+- Infra: whisper "small" model baked into the worker image (no runtime
+  download), worker bumped to 2 vCPU / 4 GB (Fargate Spot), COSTS.md updated
+  (~$235/mo baseline), canary caption-model probe.
+
+Tests: 265 backend + 77 frontend, all green.
+
+Follow-ups (P2/P3): enable the full render probe in the canary once deployed;
+verify ffmpeg has libass in any future base-image change; consider
+subject/face auto-tracking for regions; per-plan gating of vertical/caption
+jobs ties into the monetization work.
+
 ---
 
 ## P0 — Blocks production launch
