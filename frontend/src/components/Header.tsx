@@ -28,13 +28,13 @@ export function Header() {
                   nativeButton={false}
                   render={<Link href="/history" />}
                 >
-                  My clips
+                  My Clips
                 </Button>
                 <UserButton />
               </SignedIn>
               <SignedOut>
                 <SignInButton mode="modal">
-                  <Button variant="outline">Sign in</Button>
+                  <Button variant="outline">Sign In</Button>
                 </SignInButton>
               </SignedOut>
             </>

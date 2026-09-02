@@ -58,10 +58,10 @@ export default async function SharePage({ params }: PageProps) {
   return (
     <main className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-12">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight">
+        <h1 className="text-2xl font-bold tracking-tight text-balance">
           {clip.video.title ?? "Shared clip"}
         </h1>
-        <p className="text-sm text-muted-foreground">
+        <p className="text-sm text-muted-foreground tabular-nums">
           {clip.video.channel && <>{clip.video.channel} · </>}
           {formatTime(clip.start_seconds)} – {formatTime(clip.end_seconds)} (
           {formatTime(clip.end_seconds - clip.start_seconds)})
@@ -70,10 +70,12 @@ export default async function SharePage({ params }: PageProps) {
 
       {clip.status === "completed" && clip.clip_url ? (
         <>
+          {/* muted is required for autoplay to work under browser policies */}
           <video
             src={clip.clip_url}
             controls
             autoPlay
+            muted
             playsInline
             className="aspect-video w-full rounded-lg bg-black"
           />

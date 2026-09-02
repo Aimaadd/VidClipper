@@ -140,7 +140,10 @@ export function ClipEditor({ video }: Props) {
             <label className="flex flex-col gap-1 text-sm">
               Start
               <Input
-                className="w-28"
+                className="w-28 tabular-nums"
+                name="start"
+                autoComplete="off"
+                spellCheck={false}
                 value={startText}
                 onChange={(e) => setStartText(e.target.value)}
                 onBlur={(e) => commitTimeText("start", e.target.value)}
@@ -149,7 +152,10 @@ export function ClipEditor({ video }: Props) {
             <label className="flex flex-col gap-1 text-sm">
               End
               <Input
-                className="w-28"
+                className="w-28 tabular-nums"
+                name="end"
+                autoComplete="off"
+                spellCheck={false}
                 value={endText}
                 onChange={(e) => setEndText(e.target.value)}
                 onBlur={(e) => commitTimeText("end", e.target.value)}
@@ -158,20 +164,20 @@ export function ClipEditor({ video }: Props) {
             {hasEmbed && (
               <>
                 <Button variant="outline" onClick={() => setFromPlayhead("start")}>
-                  Start at playhead
+                  Start at Playhead
                 </Button>
                 <Button variant="outline" onClick={() => setFromPlayhead("end")}>
-                  End at playhead
+                  End at Playhead
                 </Button>
                 <Button
                   variant="ghost"
                   onClick={() => playerRef.current?.seekTo(start)}
                 >
-                  Preview start
+                  Preview Start
                 </Button>
               </>
             )}
-            <div className="ml-auto text-sm text-muted-foreground">
+            <div className="ml-auto text-sm text-muted-foreground tabular-nums">
               Clip length: {formatTime(clipLength)}
               {clipLength > MAX_CLIP_SECONDS && (
                 <span className="ml-2 text-destructive">
@@ -184,9 +190,11 @@ export function ClipEditor({ video }: Props) {
             onClick={submit}
             disabled={creating || clipLength <= 0 || clipLength > MAX_CLIP_SECONDS}
           >
-            {creating ? "Submitting…" : `Create ${formatTime(clipLength)} clip`}
+            {creating ? "Submitting…" : `Create ${formatTime(clipLength)} Clip`}
           </Button>
-          {error && <p className="text-sm text-destructive">{error}</p>}
+          <div aria-live="polite">
+            {error && <p className="text-sm text-destructive">{error}</p>}
+          </div>
         </CardContent>
       </Card>
 
@@ -196,15 +204,22 @@ export function ClipEditor({ video }: Props) {
 }
 
 function ClipProgress({ clip }: { clip: Clip }) {
+  const [copied, setCopied] = useState(false);
   const shareUrl =
     typeof window !== "undefined"
       ? `${window.location.origin}/c/${clip.share_slug}`
       : `/c/${clip.share_slug}`;
 
+  const copyShareLink = async () => {
+    await navigator.clipboard.writeText(shareUrl);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
   return (
     <Card>
       <CardContent className="flex flex-col gap-3 pt-6">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2" aria-live="polite">
           <Badge
             variant={
               clip.status === "completed"
@@ -241,18 +256,17 @@ function ClipProgress({ clip }: { clip: Clip }) {
               >
                 Download MP4
               </Button>
-              <Button
-                variant="outline"
-                onClick={() => navigator.clipboard.writeText(shareUrl)}
-              >
-                Copy share link
+              <Button variant="outline" onClick={copyShareLink}>
+                <span aria-live="polite">
+                  {copied ? "Copied" : "Copy Share Link"}
+                </span>
               </Button>
               <Button
                 variant="ghost"
                 nativeButton={false}
                 render={<a href={`/c/${clip.share_slug}`} target="_blank" />}
               >
-                Open share page
+                Open Share Page
               </Button>
             </div>
           </>

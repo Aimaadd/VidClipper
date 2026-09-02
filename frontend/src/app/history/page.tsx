@@ -29,7 +29,7 @@ export default function HistoryPage() {
 
   return (
     <main className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-12">
-      <h1 className="text-2xl font-bold tracking-tight">My clips</h1>
+      <h1 className="text-2xl font-bold tracking-tight">My Clips</h1>
 
       {!isSignedIn && (
         <p className="text-muted-foreground">
@@ -54,7 +54,7 @@ export default function HistoryPage() {
               <p className="truncate font-medium">
                 {clip.video.title ?? "Untitled video"}
               </p>
-              <p className="text-sm text-muted-foreground">
+              <p className="text-sm text-muted-foreground tabular-nums">
                 {formatTime(clip.start_seconds)} – {formatTime(clip.end_seconds)} ·{" "}
                 {new Date(clip.created_at).toLocaleString()}
               </p>
