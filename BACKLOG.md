@@ -8,6 +8,17 @@ P3 polish/defense-in-depth. Each task lists the audits that raised it and its
 dependencies. Constraint honored throughout: no architecture rewrite — all fixes
 stay within Next.js / FastAPI / SQS / S3 / CloudFront / ECS Fargate / Terraform.
 
+## Status — wave 1 completed 2026-09-02
+
+DONE: P0-1 (cert-gated HTTPS; HSTS pending), P0-2 (migrations in deploy),
+P0-3 (app-level rate limits; WAF backstop pending), P0-4 (retry semantics),
+P0-5 (sweep + poll cutoff), P0-7 (resolve hardening), P0-8 step 1 (veryfast +
+faststart), P0-9 (font fix), P1-7 (non-root), P1-10 (S3 endpoint),
+P1-12 (pool sizing). PARTIAL: P1-3 (102 backend + 23 frontend tests in CI;
+tiers 2–3 open), P1-6 (worker errors sanitized; resolve/share exposure open).
+OPEN: P0-6, P0-8 step 2, P1-1, P1-2, P1-4, P1-5, P1-8, P1-9, P1-11, P1-13,
+P1-14, P1-15, P1-16, all P2/P3.
+
 ---
 
 ## P0 — Blocks production launch
