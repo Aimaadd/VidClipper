@@ -110,11 +110,17 @@ def create_clip(
     if video.duration_seconds and body.end_seconds > video.duration_seconds + 1:
         raise HTTPException(status_code=422, detail="Clip range is beyond the end of the video")
 
+    # render_spec structure (layout enum, per-layout required regions, region
+    # bounds) is fully validated by the pydantic model; a null spec keeps the
+    # original 16:9 stream-copy path. Vertical/caption jobs re-encode and are
+    # markedly heavier than stream copy — a future per-plan gate for
+    # render_spec jobs belongs right here, next to the concurrency cap.
     clip = ClipJob(
         video_id=video.id,
         user_id=user.id if user else None,
         start_seconds=body.start_seconds,
         end_seconds=body.end_seconds,
+        render_spec=body.render_spec.model_dump(mode="json") if body.render_spec else None,
     )
     db.add(clip)
     db.commit()

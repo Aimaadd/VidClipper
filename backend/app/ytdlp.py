@@ -7,8 +7,10 @@ search, clip and live-page URLs are rejected before yt-dlp ever runs, since
 
 import json
 import logging
+import os
 import re
 import subprocess
+import tempfile
 import threading
 
 from app.config import get_settings
@@ -69,6 +71,10 @@ class MetadataError(RuntimeError):
 
 class ResolverBusyError(RuntimeError):
     """Raised when the yt-dlp concurrency semaphore cannot be acquired."""
+
+
+class FrameGrabError(RuntimeError):
+    """A preview-frame grab failed for a user-explainable reason (HTTP 422)."""
 
 
 def parse_video_url(url: str) -> tuple[Platform, str]:
@@ -149,3 +155,123 @@ def fetch_metadata(url: str, timeout: int | None = None) -> dict:
         return json.loads(proc.stdout)
     except json.JSONDecodeError as exc:
         raise MetadataError("Invalid metadata returned for this URL") from exc
+
+
+# Preview-frame grabs spawn yt-dlp AND ffmpeg, so they get their own (tighter)
+# semaphore instead of sharing the metadata one — a burst of region-editor
+# scrubs must not starve URL resolution, and vice versa.
+_frame_semaphore: threading.Semaphore | None = None
+_frame_semaphore_init_lock = threading.Lock()
+_FRAME_SEMAPHORE_ACQUIRE_TIMEOUT_SECONDS = 1.0
+
+# How much media to pull around the requested timestamp. yt-dlp cuts at the
+# previous keyframe anyway, so a short window keeps the partial download small
+# while guaranteeing at least one decodable frame.
+_FRAME_SECTION_SECONDS = 0.5
+
+
+def _frame_grab_semaphore() -> threading.Semaphore:
+    global _frame_semaphore
+    if _frame_semaphore is None:
+        with _frame_semaphore_init_lock:
+            if _frame_semaphore is None:
+                _frame_semaphore = threading.Semaphore(get_settings().frame_grab_concurrency)
+    return _frame_semaphore
+
+
+def build_frame_download_cmd(url: str, t: float, output_template: str) -> list[str]:
+    """yt-dlp argv for a partial (~0.5s) <=720p download around ``t``.
+
+    Argv list only (never shell=True); the user URL always comes after ``--``
+    so it can never be parsed as an option.
+    """
+    return [
+        "yt-dlp",
+        "--no-playlist",
+        "--no-warnings",
+        # Video-only stream preferred: a frame grab has no use for audio bytes.
+        "-f",
+        "bv*[height<=720]/b[height<=720]/bv*/b",
+        "--download-sections",
+        f"*{t:.3f}-{t + _FRAME_SECTION_SECONDS:.3f}",
+        *get_settings().ytdlp_runtime_args(),
+        "-o",
+        output_template,
+        "--",
+        url,
+    ]
+
+
+def build_frame_extract_cmd(input_path: str, output_path: str) -> list[str]:
+    """ffmpeg argv extracting one JPEG (<=720p tall) from a media file."""
+    return [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-i",
+        input_path,
+        "-frames:v",
+        "1",
+        "-q:v",
+        "3",
+        "-vf",
+        "scale=-2:min(720\\,ih)",
+        output_path,
+    ]
+
+
+def grab_frame(url: str, t: float, timeout: int | None = None) -> bytes:
+    """Fetch a single JPEG frame from ``url`` at ``t`` seconds.
+
+    Partial download (yt-dlp --download-sections) + one-frame ffmpeg extract,
+    both bounded by the frame semaphore and a hard subprocess timeout.
+    Raises ResolverBusyError (-> 503) or FrameGrabError (-> 422); raw stderr
+    goes to logs only, never to callers.
+    """
+    if timeout is None:
+        timeout = get_settings().frame_grab_timeout_seconds
+    semaphore = _frame_grab_semaphore()
+    if not semaphore.acquire(timeout=_FRAME_SEMAPHORE_ACQUIRE_TIMEOUT_SECONDS):
+        raise ResolverBusyError("Frame grabber busy, try again shortly")
+    try:
+        with tempfile.TemporaryDirectory(prefix="vidclipper-frame-") as tmpdir:
+            cmd = build_frame_download_cmd(url, t, os.path.join(tmpdir, "segment.%(ext)s"))
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            except subprocess.TimeoutExpired as exc:
+                raise FrameGrabError("Timed out fetching the preview frame") from exc
+            if proc.returncode != 0:
+                stderr = (proc.stderr or "").strip()
+                logger.warning(
+                    "yt-dlp frame download failed for %s at t=%s:\n%s",
+                    url,
+                    t,
+                    "\n".join(stderr.splitlines()[-5:]),
+                )
+                raise FrameGrabError(sanitize_ytdlp_error(stderr))
+            segments = sorted(
+                f for f in os.listdir(tmpdir) if f.startswith("segment.")
+            )
+            if not segments:
+                raise FrameGrabError("Could not fetch media for this timestamp")
+
+            frame_path = os.path.join(tmpdir, "frame.jpg")
+            extract = build_frame_extract_cmd(os.path.join(tmpdir, segments[0]), frame_path)
+            try:
+                fproc = subprocess.run(extract, capture_output=True, text=True, timeout=timeout)
+            except subprocess.TimeoutExpired as exc:
+                raise FrameGrabError("Timed out extracting the preview frame") from exc
+            if fproc.returncode != 0 or not os.path.exists(frame_path):
+                logger.warning(
+                    "ffmpeg frame extract failed for %s at t=%s:\n%s",
+                    url,
+                    t,
+                    "\n".join((fproc.stderr or "").strip().splitlines()[-5:]),
+                )
+                raise FrameGrabError("Could not extract a frame at this timestamp")
+            with open(frame_path, "rb") as fh:
+                return fh.read()
+    finally:
+        semaphore.release()
