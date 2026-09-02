@@ -1,16 +1,56 @@
-"""Video URL validation and metadata resolution via yt-dlp."""
+"""Video URL validation and metadata resolution via yt-dlp.
+
+URL validation accepts SINGLE-VIDEO shapes only (P0-7): channel, playlist,
+search, clip and live-page URLs are rejected before yt-dlp ever runs, since
+``--dump-single-json`` would otherwise enumerate entire collections.
+"""
 
 import json
 import re
 import subprocess
+import threading
 
+from app.config import get_settings
 from app.models import Platform
 
-_PLATFORM_PATTERNS: list[tuple[Platform, re.Pattern[str]]] = [
-    (Platform.youtube, re.compile(r"^https?://(www\.|m\.)?(youtube\.com|youtu\.be)/", re.I)),
-    (Platform.twitch, re.compile(r"^https?://(www\.|m\.)?twitch\.tv/", re.I)),
-    (Platform.kick, re.compile(r"^https?://(www\.)?kick\.com/", re.I)),
+# Single-video URL shapes. Each pattern captures the video id, which doubles
+# as a cheap cache key hint (Video.source_id) before spawning yt-dlp.
+_VIDEO_URL_PATTERNS: list[tuple[Platform, re.Pattern[str]]] = [
+    (
+        Platform.youtube,
+        re.compile(
+            r"^https?://(?:www\.|m\.)?youtube\.com/watch\?(?:[^#]*&)?v=([A-Za-z0-9_-]{5,32})(?:[&#]|$)",
+            re.I,
+        ),
+    ),
+    (
+        Platform.youtube,
+        re.compile(r"^https?://(?:www\.|m\.)?youtu\.be/([A-Za-z0-9_-]{5,32})(?:[?#]|$)", re.I),
+    ),
+    (
+        Platform.youtube,
+        re.compile(
+            r"^https?://(?:www\.|m\.)?youtube\.com/shorts/([A-Za-z0-9_-]{5,32})(?:[/?#]|$)", re.I
+        ),
+    ),
+    (
+        Platform.twitch,
+        re.compile(r"^https?://(?:www\.|m\.)?twitch\.tv/videos/(\d+)(?:[/?#]|$)", re.I),
+    ),
+    (
+        Platform.kick,
+        re.compile(
+            r"^https?://(?:www\.)?kick\.com/[A-Za-z0-9_.-]+/videos/([A-Za-z0-9-]+)(?:[/?#]|$)",
+            re.I,
+        ),
+    ),
 ]
+
+# Host-level recognition, used only to give a clearer rejection message when
+# the host is supported but the path is not a single video.
+_KNOWN_HOSTS = re.compile(
+    r"^https?://(?:www\.|m\.)?(?:youtube\.com|youtu\.be|twitch\.tv|kick\.com)/", re.I
+)
 
 
 class UnsupportedUrlError(ValueError):
@@ -21,27 +61,71 @@ class MetadataError(RuntimeError):
     pass
 
 
-def detect_platform(url: str) -> Platform:
-    for platform, pattern in _PLATFORM_PATTERNS:
-        if pattern.match(url):
-            return platform
+class ResolverBusyError(RuntimeError):
+    """Raised when the yt-dlp concurrency semaphore cannot be acquired."""
+
+
+def parse_video_url(url: str) -> tuple[Platform, str]:
+    """Validate a URL against the single-video shapes; return (platform, video id)."""
+    for platform, pattern in _VIDEO_URL_PATTERNS:
+        match = pattern.match(url)
+        if match:
+            return platform, match.group(1)
+    if _KNOWN_HOSTS.match(url):
+        raise UnsupportedUrlError(
+            "Provide a direct link to a single video. Channels, playlists, "
+            "search results, clips and live pages are not supported."
+        )
     raise UnsupportedUrlError("Only YouTube, Twitch and Kick URLs are supported")
 
 
-def fetch_metadata(url: str, timeout: int = 30) -> dict:
-    """Run `yt-dlp --dump-json` (metadata only, no download)."""
+def detect_platform(url: str) -> Platform:
+    platform, _ = parse_video_url(url)
+    return platform
+
+
+# Bounds concurrent yt-dlp metadata subprocesses per process. A resolve call
+# holds ~100-200MB RSS and one thread-pool slot; unbounded concurrency lets a
+# request burst exhaust API memory (P0-7).
+_semaphore: threading.Semaphore | None = None
+_semaphore_init_lock = threading.Lock()
+_SEMAPHORE_ACQUIRE_TIMEOUT_SECONDS = 1.0
+
+
+def _metadata_semaphore() -> threading.Semaphore:
+    global _semaphore
+    if _semaphore is None:
+        with _semaphore_init_lock:
+            if _semaphore is None:
+                _semaphore = threading.Semaphore(get_settings().ytdlp_metadata_concurrency)
+    return _semaphore
+
+
+def fetch_metadata(url: str, timeout: int | None = None) -> dict:
+    """Run `yt-dlp --dump-single-json` (metadata only, no download)."""
+    if timeout is None:
+        timeout = get_settings().ytdlp_metadata_timeout_seconds
     cmd = [
         "yt-dlp",
         "--dump-single-json",
         "--no-playlist",
+        "--playlist-items",
+        "1",
         "--skip-download",
         "--no-warnings",
+        "--",
         url,
     ]
+    semaphore = _metadata_semaphore()
+    if not semaphore.acquire(timeout=_SEMAPHORE_ACQUIRE_TIMEOUT_SECONDS):
+        raise ResolverBusyError("Resolver busy, try again shortly")
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired as exc:
-        raise MetadataError("Timed out fetching video metadata") from exc
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            raise MetadataError("Timed out fetching video metadata") from exc
+    finally:
+        semaphore.release()
     if proc.returncode != 0:
         detail = (proc.stderr or "").strip().splitlines()
         raise MetadataError(detail[-1] if detail else "Could not fetch video metadata")
