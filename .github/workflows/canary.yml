@@ -93,7 +93,8 @@ jobs:
           from worker.clipper import extract_clip
 
           tmp = Path(tempfile.mkdtemp(prefix="canary-"))
-          out = extract_clip(os.environ["TARGET_URL"], 1.0, 6.0, tmp, timeout=300)
+          result = extract_clip(os.environ["TARGET_URL"], 1.0, 6.0, tmp, timeout=300)
+          out = result.output
           size = out.stat().st_size
           assert size > 0, "extracted clip is empty"
 
@@ -102,6 +103,8 @@ jobs:
                "-of", "json", str(out)],
               capture_output=True, text=True, timeout=60, check=True)
           duration = float(json.loads(probe.stdout)["format"]["duration"])
-          assert 3.0 <= duration <= 10.0, "unexpected clip duration: %ss" % duration
-          print("ok: %s (%d bytes, %.2fs)" % (out, size, duration))
+          # Copy path delivers the padded window: requested (5s) plus up to
+          # SECTION_END_PAD (10s) + one GOP; re-encode path is ~exact.
+          assert 3.0 <= duration <= 22.0, "unexpected clip duration: %ss" % duration
+          print("ok: %s mode=%s (%d bytes, %.2fs)" % (out, result.mode, size, duration))
           '

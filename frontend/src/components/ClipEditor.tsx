@@ -12,7 +12,7 @@ import { Slider } from "@/components/ui/slider";
 import { TwitchPlayer } from "@/components/players/TwitchPlayer";
 import { YouTubePlayer } from "@/components/players/YouTubePlayer";
 import type { PlayerHandle } from "@/components/players/types";
-import { createClip, type Clip, type Video } from "@/lib/api";
+import { createClip, getClip, type Clip, type Video } from "@/lib/api";
 import { useAuthToken } from "@/lib/auth-context";
 import {
   STATUS_LABELS,
@@ -42,7 +42,13 @@ export function ClipEditor({ video }: Props) {
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { getToken } = useAuthToken();
-  const { clip, timedOut } = usePollClip(createdClip);
+  // Owned clips are only readable by their owner: every poll must carry the
+  // auth token, or signed-in users' status checks 404 forever.
+  const pollWithToken = useCallback(
+    async (id: string) => getClip(id, await getToken()),
+    [getToken],
+  );
+  const { clip, timedOut } = usePollClip(createdClip, pollWithToken);
 
   const [start, end] = range;
   const clipLength = end - start;
@@ -212,6 +218,10 @@ export function ClipEditor({ video }: Props) {
             >
               {creating ? "Submitting…" : `Create ${formatTime(clipLength)} Clip`}
             </Button>
+            <p className="text-center text-xs text-muted-foreground">
+              Clips keep original quality and may include a few extra seconds
+              around your selection.
+            </p>
             <div aria-live="polite">
               {error && <p className="text-sm text-destructive">{error}</p>}
             </div>

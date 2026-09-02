@@ -149,6 +149,8 @@ resource "aws_iam_role_policy" "worker_task" {
           "sqs:GetQueueAttributes",
           # Visibility heartbeat during long jobs (P1-9).
           "sqs:ChangeMessageVisibility",
+          # Reconciliation sweep re-enqueues stale queued jobs (P0-5).
+          "sqs:SendMessage",
         ]
         Resource = [aws_sqs_queue.jobs.arn]
       },

@@ -89,8 +89,9 @@ export function createClip(
   );
 }
 
-export function getClip(clipId: string): Promise<Clip> {
-  return request<Clip>(`/api/clips/${clipId}`);
+export function getClip(clipId: string, token?: string | null): Promise<Clip> {
+  // Owned clips 404 without the owner's token, so polls must send it.
+  return request<Clip>(`/api/clips/${clipId}`, {}, token);
 }
 
 export function getSharedClip(slug: string): Promise<Clip> {
