@@ -9,7 +9,7 @@ Own:
 - SQLAlchemy
 - PostgreSQL
 - Alembic
-- Clerk
+- Better Auth
 - SQS integration
 - job state machine
 - idempotency

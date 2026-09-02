@@ -100,7 +100,13 @@ resource "aws_iam_role_policy" "execution_secrets" {
       Action = ["secretsmanager:GetSecretValue"]
       Resource = [
         aws_secretsmanager_secret.database_url.arn,
-        aws_secretsmanager_secret.clerk_secret_key.arn,
+        aws_secretsmanager_secret.database_url_node.arn,
+        aws_secretsmanager_secret.better_auth_secret.arn,
+        aws_secretsmanager_secret.google_client_secret.arn,
+        aws_secretsmanager_secret.tiktok_client_secret.arn,
+        aws_secretsmanager_secret.x_client_secret.arn,
+        aws_secretsmanager_secret.twitch_client_secret.arn,
+        aws_secretsmanager_secret.kick_client_secret.arn,
         aws_secretsmanager_secret.instagram_app_secret.arn,
       ]
     }]
@@ -321,8 +327,15 @@ locals {
     { name = "S3_BUCKET", value = aws_s3_bucket.clips.bucket },
     { name = "SQS_QUEUE_URL", value = aws_sqs_queue.jobs.url },
     { name = "CLIP_CDN_BASE_URL", value = "https://${aws_cloudfront_distribution.clips.domain_name}" },
-    { name = "CLERK_ISSUER", value = var.clerk_issuer },
+    # Better Auth runs in the frontend (same origin); the api verifies its
+    # session JWTs against its JWKS at {BETTER_AUTH_URL}/api/auth/jwks.
+    { name = "BETTER_AUTH_URL", value = local.public_base_url },
     { name = "CORS_ORIGINS", value = local.cors_origins },
+    # OAuth client ids for refreshing linked-provider publish tokens (worker)
+    # and reading connection scopes (api). Secrets are layered below.
+    { name = "GOOGLE_CLIENT_ID", value = var.google_client_id },
+    { name = "TIKTOK_CLIENT_KEY", value = var.tiktok_client_key },
+    { name = "X_CLIENT_ID", value = var.x_client_id },
     # bgutil PO token companion sidecar (P0-6): awsvpc network mode shares
     # one network namespace across containers in a task, so localhost works.
     { name = "POT_PROVIDER_URL", value = "http://localhost:4416" },
@@ -330,10 +343,11 @@ locals {
 
   backend_secrets = [
     { name = "DATABASE_URL", valueFrom = aws_secretsmanager_secret.database_url.arn },
-    # Both tasks call the Clerk Backend API: the api to read users' connected
-    # accounts, the worker to fetch fresh per-provider OAuth tokens when
-    # publishing clips. Value is set out-of-band (see secrets.tf).
-    { name = "CLERK_SECRET_KEY", valueFrom = aws_secretsmanager_secret.clerk_secret_key.arn },
+    # The worker refreshes linked-provider access tokens when publishing, so
+    # it needs each provider's OAuth client secret. Values set out-of-band.
+    { name = "GOOGLE_CLIENT_SECRET", valueFrom = aws_secretsmanager_secret.google_client_secret.arn },
+    { name = "TIKTOK_CLIENT_SECRET", valueFrom = aws_secretsmanager_secret.tiktok_client_secret.arn },
+    { name = "X_CLIENT_SECRET", valueFrom = aws_secretsmanager_secret.x_client_secret.arn },
   ]
 
   # Instagram Business Login connect flow lives entirely in the api (the
@@ -385,14 +399,6 @@ resource "aws_ecs_task_definition" "api" {
   execution_role_arn       = aws_iam_role.execution.arn
   task_role_arn            = aws_iam_role.api_task.arn
 
-  lifecycle {
-    # Auth must never be silently disabled in production (BACKLOG P1-5).
-    precondition {
-      condition     = var.environment != "prod" || var.clerk_issuer != ""
-      error_message = "clerk_issuer must be set when environment is \"prod\" — deploying without it disables authentication entirely."
-    }
-  }
-
   container_definitions = jsonencode([
     {
       name             = "api"
@@ -439,11 +445,30 @@ resource "aws_ecs_task_definition" "frontend" {
   execution_role_arn       = aws_iam_role.execution.arn
 
   container_definitions = jsonencode([{
-    name             = "frontend"
-    image            = "${aws_ecr_repository.frontend.repository_url}:${var.frontend_image_tag}"
-    essential        = true
-    portMappings     = [{ containerPort = 3000, protocol = "tcp" }]
-    environment      = [{ name = "NEXT_PUBLIC_API_URL", value = local.public_base_url }]
+    name         = "frontend"
+    image        = "${aws_ecr_repository.frontend.repository_url}:${var.frontend_image_tag}"
+    essential    = true
+    portMappings = [{ containerPort = 3000, protocol = "tcp" }]
+    # Better Auth runs here: it needs the DB (node postgres URL), its signing
+    # secret, and the social-provider OAuth client credentials for login/link.
+    environment = [
+      { name = "NEXT_PUBLIC_API_URL", value = local.public_base_url },
+      { name = "BETTER_AUTH_URL", value = local.public_base_url },
+      { name = "GOOGLE_CLIENT_ID", value = var.google_client_id },
+      { name = "TIKTOK_CLIENT_KEY", value = var.tiktok_client_key },
+      { name = "X_CLIENT_ID", value = var.x_client_id },
+      { name = "TWITCH_CLIENT_ID", value = var.twitch_client_id },
+      { name = "KICK_CLIENT_ID", value = var.kick_client_id },
+    ]
+    secrets = [
+      { name = "DATABASE_URL", valueFrom = aws_secretsmanager_secret.database_url_node.arn },
+      { name = "BETTER_AUTH_SECRET", valueFrom = aws_secretsmanager_secret.better_auth_secret.arn },
+      { name = "GOOGLE_CLIENT_SECRET", valueFrom = aws_secretsmanager_secret.google_client_secret.arn },
+      { name = "TIKTOK_CLIENT_SECRET", valueFrom = aws_secretsmanager_secret.tiktok_client_secret.arn },
+      { name = "X_CLIENT_SECRET", valueFrom = aws_secretsmanager_secret.x_client_secret.arn },
+      { name = "TWITCH_CLIENT_SECRET", valueFrom = aws_secretsmanager_secret.twitch_client_secret.arn },
+      { name = "KICK_CLIENT_SECRET", valueFrom = aws_secretsmanager_secret.kick_client_secret.arn },
+    ]
     logConfiguration = local.log_config
   }])
 }

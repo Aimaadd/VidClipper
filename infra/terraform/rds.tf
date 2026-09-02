@@ -35,6 +35,23 @@ resource "aws_secretsmanager_secret_version" "database_url" {
   )
 }
 
+# node-postgres form for the frontend (Better Auth runs there and connects
+# with a plain postgres:// URL, not the SQLAlchemy +psycopg dialect).
+resource "aws_secretsmanager_secret" "database_url_node" {
+  name = "${local.name}/database-url-node"
+}
+
+resource "aws_secretsmanager_secret_version" "database_url_node" {
+  secret_id = aws_secretsmanager_secret.database_url_node.id
+  secret_string = format(
+    "postgres://%s:%s@%s/%s",
+    var.db_username,
+    random_password.db.result,
+    aws_db_instance.main.endpoint,
+    var.project,
+  )
+}
+
 resource "aws_db_instance" "main" {
   identifier     = local.name
   engine         = "postgres"

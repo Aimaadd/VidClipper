@@ -19,19 +19,36 @@ class Settings(BaseSettings):
     # When empty, the API falls back to presigned S3 URLs.
     clip_cdn_base_url: str | None = None
 
-    # Clerk auth. Auth is optional when unset (local dev).
-    clerk_issuer: str | None = None  # e.g. https://your-app.clerk.accounts.dev
-    clerk_authorized_parties: str | None = None  # comma-separated origins
-    # Clerk Backend API secret (sk_...). Required to read users' connected
-    # accounts and fetch fresh per-provider OAuth tokens for publishing.
-    clerk_secret_key: str | None = None
-    clerk_api_base_url: str = "https://api.clerk.com/v1"
+    # Better Auth (runs in the Next.js app; same Postgres). The API verifies
+    # its session JWTs via the JWKS it publishes. When better_auth_url is
+    # unset, requests without a token are anonymous and any presented token
+    # is rejected (local dev without the auth server running).
+    better_auth_url: str | None = None  # e.g. https://app.vidclipper.com
+    # Optional explicit JWKS URL; defaults to {better_auth_url}/api/auth/jwks.
+    better_auth_jwks_url: str | None = None
+
+    def jwks_url(self) -> str | None:
+        if self.better_auth_jwks_url:
+            return self.better_auth_jwks_url
+        if self.better_auth_url:
+            return f"{self.better_auth_url.rstrip('/')}/api/auth/jwks"
+        return None
 
     # Publishing
     rate_limit_publish_per_hour: int = 60  # per user, across all targets
     max_active_publish_jobs_per_user: int = 10  # queued + processing
 
-    # Instagram (not a Clerk provider): first-party Business Login connect flow.
+    # OAuth client credentials for refreshing linked-provider tokens. These
+    # are the SAME apps Better Auth uses for login/linking; the worker needs
+    # them to refresh expired publish tokens. Empty until registered.
+    google_client_id: str | None = None
+    google_client_secret: str | None = None
+    tiktok_client_key: str | None = None
+    tiktok_client_secret: str | None = None
+    x_client_id: str | None = None
+    x_client_secret: str | None = None
+
+    # Instagram (not a Better Auth provider): first-party Business Login flow.
     instagram_app_id: str | None = None
     instagram_app_secret: str | None = None
     # Where the IG OAuth callback returns; must match the Meta app config.

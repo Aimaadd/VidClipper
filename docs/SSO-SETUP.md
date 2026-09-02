@@ -1,158 +1,127 @@
-# SSO + Publishing Setup (Operator Runbook)
+# Auth & publishing setup (Better Auth)
 
-VidClipper signs users in through Clerk social connections (Google, Twitch,
-TikTok, X, Kick) and reuses those OAuth tokens to publish clips on the user's
-behalf. Instagram is the one exception: Meta's Business Login is not a Clerk
-provider, so the API implements a first-party connect flow.
+VidClipper uses [Better Auth](https://better-auth.com) for authentication. It
+runs inside the Next.js frontend (route handlers at `/api/auth/*`) and stores
+its tables in the same Postgres the backend uses. There is **no third-party
+auth vendor** and no per-MAU cost.
 
-This guide covers what to register with each platform, which credentials go
-where, and what works before each platform's app review.
+- **Login**: email + password, or "Continue with Google".
+- **Linking**: signed-in users link Twitch, TikTok, X, and Kick (and Google)
+  from Connected Accounts. Linked Google/TikTok/X tokens are what let the
+  worker publish clips; Twitch/Kick are identity links only (no upload API).
+- **Instagram** is not a Better Auth provider — it keeps its own first-party
+  Business Login connect flow (`/api/connect/instagram`).
 
-## 1. Clerk dashboard
+The FastAPI backend verifies Better Auth session JWTs (RS256) against the JWKS
+Better Auth publishes at `${BETTER_AUTH_URL}/api/auth/jwks`. The worker reads
+linked-provider tokens directly from Better Auth's `account` table and
+refreshes them via each provider's token endpoint.
 
-For each provider below, go to **User & Authentication → Social connections**,
-enable the provider, and switch it to **custom credentials** (Clerk's shared
-dev credentials cannot request publishing scopes and cannot go to production).
-Each provider's settings panel shows the **Clerk redirect URL** (e.g.
-`https://<your-clerk-domain>/v1/oauth_callback`) — paste that into the
-platform's app config as the OAuth callback, and paste the platform's Client
-ID/Secret back into the same Clerk panel.
+## Environment variables
 
-Publishing requires extra scopes beyond sign-in. In each provider's Clerk
-panel, add these to the requested scopes:
+Frontend (Next.js app — Better Auth lives here):
 
-| Provider | Extra scopes for publishing |
+| Var | Purpose |
 | --- | --- |
-| Google | `https://www.googleapis.com/auth/youtube.upload` |
-| TikTok | `user.info.basic,video.publish` |
-| X / Twitter v2 | `tweet.read tweet.write users.read media.write offline.access` |
+| `BETTER_AUTH_SECRET` | Better Auth signing secret (generate a random 32+ char string) |
+| `BETTER_AUTH_URL` | Public origin of the app, e.g. `https://app.vidclipper.com` (dev: `http://localhost:3000`) |
+| `DATABASE_URL` | Postgres URL in `postgres://` form (node-postgres) |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google OAuth (login + YouTube upload) |
+| `TIKTOK_CLIENT_KEY` / `TIKTOK_CLIENT_SECRET` | TikTok OAuth |
+| `X_CLIENT_ID` / `X_CLIENT_SECRET` | X (Twitter v2) OAuth |
+| `TWITCH_CLIENT_ID` / `TWITCH_CLIENT_SECRET` | Twitch OAuth (linking only) |
+| `KICK_CLIENT_ID` / `KICK_CLIENT_SECRET` | Kick OAuth (linking only) |
 
-### Kick (custom OAuth provider)
+Backend (API + worker):
 
-Kick is not a built-in Clerk provider. Add it under **Social connections →
-Add custom provider** with:
+| Var | Purpose |
+| --- | --- |
+| `BETTER_AUTH_URL` | Same origin; used to locate the JWKS for JWT verification |
+| `DATABASE_URL` | Postgres URL in `postgresql+psycopg://` form (SQLAlchemy) |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Worker refreshes YouTube (Google) tokens |
+| `TIKTOK_CLIENT_KEY` / `TIKTOK_CLIENT_SECRET` | Worker refreshes TikTok tokens |
+| `X_CLIENT_ID` / `X_CLIENT_SECRET` | Worker refreshes X tokens |
+| `INSTAGRAM_APP_ID` / `INSTAGRAM_APP_SECRET` / `INSTAGRAM_REDIRECT_URI` | Instagram connect flow (API only) |
+| `FRONTEND_BASE_URL` | Where the API redirects the browser after Instagram connect |
 
-- Authorization URL: `https://id.kick.com/oauth/authorize`
-- Token URL: `https://id.kick.com/oauth/token`
-- PKCE: **S256** (required by Kick)
-- Scopes: `user:read`
+In AWS these are wired in `infra/terraform` — secrets in Secrets Manager
+(`better-auth-secret`, `google-client-secret`, `tiktok-client-secret`,
+`x-client-secret`, `twitch-client-secret`, `kick-client-secret`,
+`instagram-app-secret`, `database-url-node`), client IDs as plain task env.
+Set each secret value out-of-band with `aws secretsmanager put-secret-value`
+before deploying; ECS won't start a task whose referenced secret is empty.
 
-Register the app at Kick's developer settings (account settings → Developer)
-with the Clerk redirect URL, and paste the Client ID/Secret into the custom
-provider form. **Kick is sign-in/account-linking only** — Kick has no video
-upload API, so no publish target exists for it.
+## Registering each provider
 
-### Clerk secret key
+You register the OAuth apps directly with each platform (no Clerk middleman).
+For each, the **redirect/callback URL** is:
 
-The **Backend API secret key** (`sk_live_...` / `sk_test_...`, under **API
-keys**) is what the backend uses to read users' connected accounts and fetch
-fresh per-provider OAuth tokens for publishing. Both the API and the worker
-need it — see [env vars](#5-environment-variables--secrets).
-
-## 2. Platform apps
-
-### Google Cloud (YouTube)
-
-1. Create a project, configure the **OAuth consent screen** (external), and
-   create an **OAuth client ID** (web application) with the Clerk redirect URL.
-2. Enable the **YouTube Data API v3** for the project.
-3. `youtube.upload` is a **sensitive scope**: Google requires app
-   verification (privacy policy, scope justification, possibly a demo video).
-   **Until verified, videos uploaded through the API are locked private** and
-   unverified-app warnings appear at consent. Test users you add on the
-   consent screen can sign in and upload (private) during development.
-
-### TikTok
-
-1. Create an app on the [TikTok developer portal](https://developers.tiktok.com/),
-   add **Login Kit** (for sign-in) and the **Content Posting API** product,
-   and enable **Direct Post**.
-2. Redirect URL: the Clerk redirect URL. Scopes: `user.info.basic`,
-   `video.publish`.
-3. Public posting requires passing TikTok's **audit** of the app. Unaudited
-   apps can post only as **`SELF_ONLY`** (visible to the creator alone) and
-   are capped at ~5 test users per day.
-
-### X / Twitter
-
-1. Create a project + app in the X developer portal with **API v2** access,
-   enable **OAuth 2.0** (confidential client), set the Clerk redirect URL.
-2. Note: **posting requires a paid API tier.** The free tier's write quota is
-   tiny (~a handful of posts/day, app-wide) and is unusable for a product;
-   Basic or above is effectively required before enabling X as a publish
-   target.
-
-### Meta / Instagram (first-party connect flow, not Clerk)
-
-1. Create a Meta app of type **Business**, add the **Instagram** product with
-   **Business Login for Instagram**.
-2. Permissions: `instagram_business_basic` and
-   `instagram_business_content_publish`.
-3. OAuth redirect URI: `<public API base URL>/api/connect/instagram/callback`
-   (e.g. `https://vidclipper.example.com/api/connect/instagram/callback`).
-   Must exactly match `INSTAGRAM_REDIRECT_URI`.
-4. **App review** for the publish permission takes roughly **2–4 weeks**.
-   Before approval only app-role users (admins/developers/testers) can
-   connect.
-5. End users must have an **Instagram Business or Creator account linked to a
-   Facebook Page** — personal accounts cannot publish via the API. Surface
-   this in support docs; it is the most common connect failure.
-
-## 3. Environment variables / secrets
-
-### AWS (Terraform + Secrets Manager)
-
-Terraform (`infra/terraform`) creates empty secret containers; set the values
-out-of-band so they never enter Terraform state:
-
-```bash
-aws secretsmanager put-secret-value \
-  --secret-id vidclipper-prod/clerk-secret-key --secret-string 'sk_live_...'
-aws secretsmanager put-secret-value \
-  --secret-id vidclipper-prod/instagram-app-secret --secret-string '<meta app secret>'
+```
+${BETTER_AUTH_URL}/api/auth/callback/<provider>
 ```
 
-| Config | Mechanism | Goes to |
-| --- | --- | --- |
-| `CLERK_SECRET_KEY` | Secrets Manager `<name>/clerk-secret-key` | api + worker |
-| `INSTAGRAM_APP_SECRET` | Secrets Manager `<name>/instagram-app-secret` | api only |
-| `INSTAGRAM_APP_ID` | Terraform var `instagram_app_id` → plain env | api only |
-| `INSTAGRAM_REDIRECT_URI` | derived: `<public base URL>/api/connect/instagram/callback` | api only |
-| `FRONTEND_BASE_URL` | derived: public base URL | api only |
+e.g. `https://app.vidclipper.com/api/auth/callback/google` (Instagram is the
+exception: `${PUBLIC_URL}/api/connect/instagram/callback`).
 
-ECS tasks fail to start if a referenced secret has no value, so **put both
-secret values before the first deploy that ships publishing** (a placeholder
-string is fine until real credentials exist).
+### Google (login + YouTube Shorts)
+1. Google Cloud console: create a project, enable **YouTube Data API v3**.
+2. Configure the OAuth consent screen. The `youtube.upload` scope is
+   **sensitive** and requires Google verification before non-test users can
+   grant it; until verified, uploads are forced private and only test users
+   work.
+3. Create an OAuth client (Web). Add the Google callback URL. Copy the client
+   ID/secret into `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`.
+   Scopes Better Auth requests: `openid email profile
+   https://www.googleapis.com/auth/youtube.upload`.
 
-### Local dev (docker-compose / .env)
+### TikTok (publishing)
+1. TikTok for Developers: create an app, add the **Content Posting API**
+   product and the Login Kit.
+2. Scopes: `user.info.basic`, `video.publish`. Public posting requires
+   passing TikTok's audit; unaudited apps can only post `SELF_ONLY` and to
+   private accounts (5 users/day).
+3. Copy the client key/secret into `TIKTOK_CLIENT_KEY` / `TIKTOK_CLIENT_SECRET`.
 
-All optional — compose defaults keep everything working with none of them set
-(auth and publishing simply stay disabled):
+### X / Twitter (publishing)
+1. X developer portal: create an app with OAuth 2.0 (confidential client).
+2. Scopes: `tweet.read tweet.write users.read offline.access media.write`.
+   `offline.access` is required so we receive a refresh token.
+3. Note posting volume needs a paid API tier (the free tier is very small).
+4. Copy the client ID/secret into `X_CLIENT_ID` / `X_CLIENT_SECRET`.
 
-```bash
-export CLERK_SECRET_KEY=sk_test_...
-export INSTAGRAM_APP_ID=...
-export INSTAGRAM_APP_SECRET=...
-# defaults already point at localhost:
-# INSTAGRAM_REDIRECT_URI=http://localhost:8000/api/connect/instagram/callback
-# FRONTEND_BASE_URL=http://localhost:3000
-```
+### Twitch, Kick (linking only)
+1. Twitch: register an app in the Twitch developer console; scope
+   `user:read:email`. Kick: register an OAuth app (OAuth 2.1 + PKCE at
+   `id.kick.com`); scope `user:read`.
+2. These provide identity links only — VidClipper cannot publish to Twitch or
+   Kick (no upload API). Copy the credentials into the `*_CLIENT_ID/SECRET`
+   pairs above.
 
-Use Clerk **development instance** keys (`sk_test_...`) locally; Meta apps in
-**development mode** accept app-role users at localhost redirect URIs.
+### Instagram Reels (publishing)
+1. Meta developer app with **Instagram Business Login**; permissions
+   `instagram_business_basic`, `instagram_business_content_publish` (requires
+   Meta app review, ~2-4 weeks).
+2. Users must have an Instagram **Business or Creator** account linked to a
+   Facebook Page. 100 posts / 24h / account.
+3. Set `INSTAGRAM_APP_ID`, `INSTAGRAM_APP_SECRET`, and `INSTAGRAM_REDIRECT_URI`
+   = `${PUBLIC_URL}/api/connect/instagram/callback`.
 
-## 4. What works before review vs. after
+## Dev vs. production
 
-| Provider | In dev (no review) | Needs review/audit for |
-| --- | --- | --- |
-| Google/YouTube | Sign-in + uploads for consent-screen test users, **locked private** | Google verification of `youtube.upload` → public uploads, no warning screen |
-| TikTok | Sign-in + `SELF_ONLY` posts, ~5 test users/day | Content Posting audit → public posts, unlimited users |
-| X | Sign-in; a few test posts on free tier | Paid API tier (Basic+) for real posting volume |
-| Kick | Sign-in/linking (full functionality) | Nothing — no upload API exists |
-| Instagram | App-role users only (Business/Creator accounts) | Meta app review (2–4 wks) → any Business/Creator user |
-| Clerk itself | Dev instance with shared or custom credentials | Production instance requires custom credentials per provider |
+Everything works locally against each platform's sandbox/test tier:
+email + Google login work as soon as you set `BETTER_AUTH_SECRET` and the
+Google client credentials; TikTok posts privately (unaudited), YouTube uploads
+private (unverified), and Instagram works with your own test business account.
+Public posting on each platform unlocks as its review/audit completes.
 
-Practical order: wire custom credentials and scopes for everything first so
-sign-in and dev-mode publishing are testable end-to-end, then submit the
-Google verification, TikTok audit, and Meta review in parallel — they are the
-long poles.
+## Local dev quick start
+
+1. Frontend: copy `frontend/.env.local.example` to `.env.local`, set
+   `BETTER_AUTH_SECRET` (any random string) and `DATABASE_URL`
+   (`postgres://vidclipper:vidclipper@localhost:5432/vidclipper`). Add Google
+   credentials to test SSO; the rest are optional until you link them.
+2. Backend/worker: `docker compose up` reads the same provider vars from your
+   shell environment (all optional/empty by default).
+3. Better Auth's tables are created by the schema migration shipped in the
+   backend Alembic migrations, so `alembic upgrade head` (run automatically by
+   the api container) provisions them alongside the app tables.

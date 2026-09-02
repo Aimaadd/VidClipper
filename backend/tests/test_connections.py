@@ -1,10 +1,10 @@
-"""GET /api/connections: Clerk-backed targets + first-party Instagram row."""
+"""GET /api/connections: Better Auth-linked targets + first-party Instagram row."""
 
 import pytest
 
 import app.routes.publish as publish_routes
 from app.auth import get_current_user_optional
-from app.clerk_api import ClerkError, ClerkNotConfiguredError, ExternalAccount
+from app.connections import LinkedAccount
 from app.main import app
 from app.models import PlatformConnection, User
 
@@ -13,7 +13,7 @@ CONNECTIONS_URL = "/api/connections"
 
 @pytest.fixture()
 def user(db_session):
-    user = User(clerk_user_id="user_conn_1", email="conn@example.com")
+    user = User(auth_user_id="user_conn_1", email="conn@example.com")
     db_session.add(user)
     db_session.commit()
     return user
@@ -28,19 +28,13 @@ def as_user():
     app.dependency_overrides.pop(get_current_user_optional, None)
 
 
-def account(provider: str, scopes: str = "", username: str | None = None) -> ExternalAccount:
-    return ExternalAccount(
-        provider=provider,
-        provider_user_id=f"{provider}-123",
-        username=username,
-        email=None,
-        approved_scopes=scopes,
-    )
+def account(provider: str, scope: str = "") -> LinkedAccount:
+    return LinkedAccount(provider=provider, account_id=f"{provider}-123", scope=scope)
 
 
-def fake_accounts(monkeypatch, accounts: list[ExternalAccount]) -> None:
+def fake_accounts(monkeypatch, accounts: list[LinkedAccount]) -> None:
     monkeypatch.setattr(
-        publish_routes, "get_external_accounts", lambda clerk_user_id: accounts
+        publish_routes, "get_linked_accounts", lambda db, auth_user_id: accounts
     )
 
 
@@ -54,19 +48,18 @@ class TestAuth:
         assert resp.status_code == 401
 
 
-class TestClerkTargets:
+class TestLinkedTargets:
     def test_google_account_maps_to_youtube_target(
         self, client, user, as_user, monkeypatch
     ):
         fake_accounts(
             monkeypatch,
-            [account("google", "email profile https://www.googleapis.com/auth/youtube.upload", "creator")],
+            [account("google", "email profile https://www.googleapis.com/auth/youtube.upload")],
         )
         as_user(user)
         conns = by_target(client.get(CONNECTIONS_URL))
         assert conns["youtube"]["connected"] is True
         assert conns["youtube"]["can_publish"] is True
-        assert conns["youtube"]["username"] == "creator"
 
     def test_google_without_upload_scope_cannot_publish(
         self, client, user, as_user, monkeypatch
@@ -82,24 +75,24 @@ class TestClerkTargets:
     ):
         fake_accounts(
             monkeypatch,
-            [account("tiktok", "user.info.basic video.publish", "tokker")],
+            [account("tiktok", "user.info.basic video.publish")],
         )
         as_user(user)
         conns = by_target(client.get(CONNECTIONS_URL))
         assert conns["tiktok"]["connected"] is True
         assert conns["tiktok"]["can_publish"] is True
 
-    def test_x_requires_tweet_write_scope(self, client, user, as_user, monkeypatch):
-        fake_accounts(monkeypatch, [account("x", "users.read tweet.write")])
+    def test_twitter_provider_maps_to_x_target(self, client, user, as_user, monkeypatch):
+        fake_accounts(monkeypatch, [account("twitter", "users.read tweet.write")])
         as_user(user)
         conns = by_target(client.get(CONNECTIONS_URL))
         assert conns["x"]["connected"] is True
         assert conns["x"]["can_publish"] is True
 
-    def test_x_without_tweet_write_is_connected_but_cannot_publish(
+    def test_twitter_without_tweet_write_is_connected_but_cannot_publish(
         self, client, user, as_user, monkeypatch
     ):
-        fake_accounts(monkeypatch, [account("x", "users.read tweet.read")])
+        fake_accounts(monkeypatch, [account("twitter", "users.read tweet.read")])
         as_user(user)
         conns = by_target(client.get(CONNECTIONS_URL))
         assert conns["x"]["connected"] is True
@@ -152,7 +145,7 @@ class TestInstagram:
     def test_another_users_instagram_row_does_not_leak(
         self, client, db_session, user, as_user, monkeypatch
     ):
-        other = User(clerk_user_id="user_conn_2")
+        other = User(auth_user_id="user_conn_2")
         db_session.add(other)
         db_session.commit()
         db_session.add(
@@ -167,14 +160,14 @@ class TestInstagram:
         assert conns["instagram"]["connected"] is False
 
 
-class TestClerkDegradedMode:
-    def test_not_configured_degrades_to_disconnected(
+class TestDegradedMode:
+    def test_missing_better_auth_tables_degrade_to_disconnected(
         self, client, db_session, user, as_user, monkeypatch
     ):
-        def boom(clerk_user_id):
-            raise ClerkNotConfiguredError("CLERK_SECRET_KEY is not set")
-
-        monkeypatch.setattr(publish_routes, "get_external_accounts", boom)
+        """get_linked_accounts reports no accounts (e.g. the Better Auth
+        `account` table doesn't exist yet); native targets show disconnected
+        while the first-party Instagram row keeps working."""
+        fake_accounts(monkeypatch, [])
         db_session.add(
             PlatformConnection(
                 user_id=user.id,
@@ -191,16 +184,5 @@ class TestClerkDegradedMode:
         for target in ("youtube", "tiktok", "x"):
             assert conns[target]["connected"] is False
             assert conns[target]["can_publish"] is False
-        # Instagram is first-party and must keep working without Clerk.
         assert conns["instagram"]["connected"] is True
         assert conns["instagram"]["username"] == "graminsta"
-
-    def test_clerk_api_error_also_degrades(self, client, user, as_user, monkeypatch):
-        def boom(clerk_user_id):
-            raise ClerkError("Clerk get user failed: 500")
-
-        monkeypatch.setattr(publish_routes, "get_external_accounts", boom)
-        as_user(user)
-        resp = client.get(CONNECTIONS_URL)
-        assert resp.status_code == 200
-        assert all(not c["connected"] for c in resp.json() if c["target"] != "instagram")

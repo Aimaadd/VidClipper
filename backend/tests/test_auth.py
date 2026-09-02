@@ -1,94 +1,152 @@
-"""Auth enforcement (P1-5): azp allowlist, missing sub, provisioning race,
-and the loud startup warning when auth is disabled."""
+"""Better Auth session verification: real RS256 signature checks, claim
+validation, user provisioning (including the first-request race), and the
+loud startup warning when auth is disabled."""
 
 import logging
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from sqlalchemy import select
+from starlette.requests import Request
 
 from app import auth
 from app import main as app_main
 from app.config import Settings
 from app.models import User
 
-ISSUER = "https://test.clerk.accounts.dev"
+ISSUER = "https://auth.vidclipper.test"
+
+
+def make_settings(**kwargs) -> Settings:
+    # _env_file=None shields tests from a developer's real backend/.env.
+    return Settings(_env_file=None, **kwargs)
+
+
+@pytest.fixture(scope="module")
+def rsa_key():
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+def make_token(private_key, claims: dict | None = None, **overrides) -> str:
+    """Sign a Better Auth-style session JWT with the test RSA key."""
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": "user_1",
+        "iss": ISSUER,
+        "iat": now,
+        "exp": now + timedelta(minutes=5),
+    }
+    if claims is not None:
+        payload = dict(claims)
+    payload.update(overrides)
+    return jwt.encode(payload, private_key, algorithm="RS256")
 
 
 @pytest.fixture()
-def verify(monkeypatch):
-    """Return a helper that runs _verify_token against fixed decoded claims.
-
-    Signature verification is bypassed (fake JWKS client + fake jwt.decode);
-    these tests target the claim checks layered on top of it.
-    """
-
-    def run(claims: dict, authorized_parties: str | None = None) -> dict:
-        settings = Settings(
-            clerk_issuer=ISSUER, clerk_authorized_parties=authorized_parties
+def auth_env(monkeypatch, rsa_key):
+    """Configure auth with better_auth_url set and a JWKS client that hands
+    back the test key, so jwt.decode performs real RS256 verification."""
+    settings = make_settings(better_auth_url=ISSUER)
+    monkeypatch.setattr(auth, "get_settings", lambda: settings)
+    fake_client = SimpleNamespace(
+        get_signing_key_from_jwt=lambda token: SimpleNamespace(
+            key=rsa_key.public_key()
         )
-        monkeypatch.setattr(auth, "get_settings", lambda: settings)
-        fake_client = SimpleNamespace(
-            get_signing_key_from_jwt=lambda token: SimpleNamespace(key="fake-key")
-        )
-        monkeypatch.setattr(auth, "_jwks_client", lambda: fake_client)
-        monkeypatch.setattr(auth.jwt, "decode", lambda *args, **kwargs: dict(claims))
-        return auth._verify_token("fake.jwt.token")
-
-    return run
-
-
-class TestAzpEnforcement:
-    PARTIES = "https://app.example.com, https://staging.example.com"
-
-    def test_missing_azp_rejected_when_parties_configured(self, verify):
-        with pytest.raises(HTTPException) as exc_info:
-            verify({"sub": "user_1"}, authorized_parties=self.PARTIES)
-        assert exc_info.value.status_code == 401
-
-    def test_mismatched_azp_rejected(self, verify):
-        with pytest.raises(HTTPException) as exc_info:
-            verify(
-                {"sub": "user_1", "azp": "https://evil.example.com"},
-                authorized_parties=self.PARTIES,
-            )
-        assert exc_info.value.status_code == 401
-
-    @pytest.mark.parametrize(
-        "azp", ["https://app.example.com", "https://staging.example.com"]
     )
-    def test_allowlisted_azp_accepted(self, verify, azp):
-        claims = verify({"sub": "user_1", "azp": azp}, authorized_parties=self.PARTIES)
-        assert claims["sub"] == "user_1"
+    # _jwks_client is lru_cached on the real settings; replace the name and
+    # clear the real cache so no stale client leaks between tests. (Keep a
+    # reference: at teardown the module attribute is still the patched lambda.)
+    real_jwks_client = auth._jwks_client
+    real_jwks_client.cache_clear()
+    monkeypatch.setattr(auth, "_jwks_client", lambda: fake_client)
+    yield settings
+    real_jwks_client.cache_clear()
 
-    def test_azp_not_required_when_parties_unset(self, verify):
-        claims = verify({"sub": "user_1"}, authorized_parties=None)
-        assert claims["sub"] == "user_1"
 
+class TestVerifyToken:
+    def test_valid_token_returns_claims(self, auth_env, rsa_key):
+        claims = auth._verify_token(make_token(rsa_key, sub="user_ok"))
+        assert claims["sub"] == "user_ok"
+        assert claims["iss"] == ISSUER
 
-class TestMissingSub:
-    def test_missing_sub_is_401_not_500(self, verify):
+    def test_expired_token_is_401(self, auth_env, rsa_key):
+        past = datetime.now(timezone.utc) - timedelta(minutes=10)
+        token = make_token(rsa_key, exp=past)
         with pytest.raises(HTTPException) as exc_info:
-            verify({"azp": "https://app.example.com"}, authorized_parties=None)
+            auth._verify_token(token)
         assert exc_info.value.status_code == 401
 
-    def test_empty_sub_is_401(self, verify):
+    def test_garbage_token_is_401(self, auth_env):
         with pytest.raises(HTTPException) as exc_info:
-            verify({"sub": ""}, authorized_parties=None)
+            auth._verify_token("not.a.jwt")
         assert exc_info.value.status_code == 401
+
+    def test_token_signed_with_other_key_is_401(self, auth_env):
+        other_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        with pytest.raises(HTTPException) as exc_info:
+            auth._verify_token(make_token(other_key))
+        assert exc_info.value.status_code == 401
+
+    def test_wrong_issuer_is_401(self, auth_env, rsa_key):
+        with pytest.raises(HTTPException) as exc_info:
+            auth._verify_token(make_token(rsa_key, iss="https://evil.example.com"))
+        assert exc_info.value.status_code == 401
+
+    def test_missing_sub_is_401_not_500(self, auth_env, rsa_key):
+        now = datetime.now(timezone.utc)
+        token = make_token(
+            rsa_key, claims={"iss": ISSUER, "iat": now, "exp": now + timedelta(minutes=5)}
+        )
+        with pytest.raises(HTTPException) as exc_info:
+            auth._verify_token(token)
+        assert exc_info.value.status_code == 401
+
+    def test_empty_sub_is_401(self, auth_env, rsa_key):
+        with pytest.raises(HTTPException) as exc_info:
+            auth._verify_token(make_token(rsa_key, sub=""))
+        assert exc_info.value.status_code == 401
+
+
+class TestNotConfigured:
+    def test_token_rejected_when_jwks_url_unset(self, monkeypatch, rsa_key):
+        """No better_auth_url -> the real _jwks_client returns None and any
+        presented token is a 401 'Auth is not configured'."""
+        monkeypatch.setattr(auth, "get_settings", lambda: make_settings())
+        auth._jwks_client.cache_clear()
+        try:
+            with pytest.raises(HTTPException) as exc_info:
+                auth._verify_token(make_token(rsa_key))
+        finally:
+            auth._jwks_client.cache_clear()
+        assert exc_info.value.status_code == 401
+        assert exc_info.value.detail == "Auth is not configured"
 
 
 class TestUserProvisioning:
-    def test_creates_user_on_first_request(self, db_session):
-        user = auth._get_or_create_user(
-            db_session, {"sub": "user_new", "email": "new@example.com"}
+    def test_valid_token_auto_creates_user(self, db_session, auth_env, rsa_key):
+        """Full dependency path: Bearer header -> verified claims -> a users
+        row keyed by auth_user_id = token sub."""
+        token = make_token(rsa_key, sub="user_new", email="new@example.com")
+        request = Request(
+            {
+                "type": "http",
+                "headers": [(b"authorization", f"Bearer {token}".encode())],
+            }
         )
-        assert user.clerk_user_id == "user_new"
+        user = auth.get_current_user_optional(request, db_session)
+        assert user is not None
+        assert user.auth_user_id == "user_new"
         assert user.email == "new@example.com"
+        row = db_session.scalar(select(User).where(User.auth_user_id == "user_new"))
+        assert row is not None and row.id == user.id
 
     def test_returns_existing_user(self, db_session):
-        existing = User(clerk_user_id="user_existing")
+        existing = User(auth_user_id="user_existing")
         db_session.add(existing)
         db_session.commit()
 
@@ -97,10 +155,10 @@ class TestUserProvisioning:
 
     def test_concurrent_first_requests_do_not_500(self, session_factory, monkeypatch):
         """Simulate the race: the loser's SELECT runs before the winner commits,
-        its INSERT then hits the unique constraint, and it must recover by
-        adopting the winner's row instead of raising."""
+        its INSERT then hits the unique constraint (IntegrityError), and it must
+        recover by adopting the winner's row instead of raising."""
         winner_session = session_factory()
-        winner = User(clerk_user_id="user_race", email="winner@example.com")
+        winner = User(auth_user_id="user_race", email="winner@example.com")
         winner_session.add(winner)
         winner_session.commit()
 
@@ -117,7 +175,7 @@ class TestUserProvisioning:
         monkeypatch.setattr(loser_session, "scalar", racing_scalar)
 
         user = auth._get_or_create_user(loser_session, {"sub": "user_race"})
-        assert user.clerk_user_id == "user_race"
+        assert user.auth_user_id == "user_race"
         assert user.id == winner.id
         assert calls["count"] == 2  # initial miss + post-conflict re-select
 
@@ -126,18 +184,16 @@ class TestUserProvisioning:
 
 
 class TestStartupWarning:
-    def test_warns_when_clerk_issuer_unset(self, caplog, monkeypatch):
-        monkeypatch.setattr(
-            app_main, "get_settings", lambda: Settings(clerk_issuer=None)
-        )
+    def test_warns_when_better_auth_url_unset(self, caplog, monkeypatch):
+        monkeypatch.setattr(app_main, "get_settings", lambda: make_settings())
         with caplog.at_level(logging.WARNING, logger="app.main"):
             with TestClient(app_main.app):
                 pass
         assert any("Auth disabled" in record.message for record in caplog.records)
 
-    def test_silent_when_clerk_issuer_set(self, caplog, monkeypatch):
+    def test_silent_when_better_auth_url_set(self, caplog, monkeypatch):
         monkeypatch.setattr(
-            app_main, "get_settings", lambda: Settings(clerk_issuer=ISSUER)
+            app_main, "get_settings", lambda: make_settings(better_auth_url=ISSUER)
         )
         with caplog.at_level(logging.WARNING, logger="app.main"):
             with TestClient(app_main.app):

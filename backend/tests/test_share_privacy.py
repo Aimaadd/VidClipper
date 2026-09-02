@@ -26,7 +26,7 @@ def video(db_session):
 
 @pytest.fixture()
 def owner(db_session):
-    user = User(clerk_user_id="user_owner", email="owner@example.com")
+    user = User(auth_user_id="user_owner", email="owner@example.com")
     db_session.add(user)
     db_session.commit()
     return user
@@ -34,7 +34,7 @@ def owner(db_session):
 
 @pytest.fixture()
 def stranger(db_session):
-    user = User(clerk_user_id="user_stranger", email="stranger@example.com")
+    user = User(auth_user_id="user_stranger", email="stranger@example.com")
     db_session.add(user)
     db_session.commit()
     return user

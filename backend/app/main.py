@@ -16,10 +16,10 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    if not get_settings().clerk_issuer:
+    if not get_settings().jwks_url():
         logger.warning(
             "Auth disabled — all requests anonymous. "
-            "Set CLERK_ISSUER to enable JWT verification; "
+            "Set BETTER_AUTH_URL to enable session JWT verification; "
             "never run production in this state."
         )
     yield

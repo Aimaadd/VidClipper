@@ -13,11 +13,11 @@ from sqlalchemy.orm import Session
 
 from app.aws import enqueue_publish_job
 from app.auth import get_current_user
-from app.clerk_api import ClerkError, ClerkNotConfiguredError, get_external_accounts
+from app.connections import get_linked_accounts
 from app.config import get_settings
 from app.db import get_db
 from app.models import (
-    CLERK_PROVIDER_FOR_TARGET,
+    AUTH_PROVIDER_FOR_TARGET,
     ClipJob,
     ClipStatus,
     PlatformConnection,
@@ -58,30 +58,23 @@ def _scope_has(approved: str, needle: str) -> bool:
 
 
 def _connections_for_user(db: Session, user: User) -> list[ConnectionOut]:
-    # Clerk-managed providers (Google/TikTok/X). Degrade gracefully when the
-    # backend secret isn't configured (local dev) — everything shows as not
-    # connected rather than erroring the whole dialog.
-    by_provider: dict[str, object] = {}
-    try:
-        for acct in get_external_accounts(user.clerk_user_id):
-            by_provider[acct.provider] = acct
-    except (ClerkNotConfiguredError, ClerkError):
-        logger.info("Clerk external accounts unavailable; reporting native targets disconnected")
+    # Better Auth-managed providers (Google/TikTok/X = twitter). Reads the
+    # linked accounts from the shared Postgres; degrades to "not connected"
+    # if the Better Auth tables aren't present yet (local dev).
+    by_provider = {acct.provider: acct for acct in get_linked_accounts(db, user.auth_user_id)}
 
     out: list[ConnectionOut] = []
     for target in (PublishTarget.youtube, PublishTarget.tiktok, PublishTarget.x):
-        provider = CLERK_PROVIDER_FOR_TARGET[target]
+        provider = AUTH_PROVIDER_FOR_TARGET[target]
         acct = by_provider.get(provider)
         connected = acct is not None
-        can_publish = connected and _scope_has(
-            getattr(acct, "approved_scopes", ""), _REQUIRED_SCOPE[target]
-        )
+        can_publish = connected and _scope_has(acct.scope, _REQUIRED_SCOPE[target])
         out.append(
             ConnectionOut(
                 target=target,
                 connected=connected,
                 can_publish=can_publish,
-                username=getattr(acct, "username", None) if acct else None,
+                username=None,
             )
         )
 

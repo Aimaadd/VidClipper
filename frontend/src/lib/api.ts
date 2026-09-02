@@ -177,8 +177,9 @@ export function disconnectInstagram(token: string | null): Promise<void> {
 
 /**
  * Instagram connects via an API-side OAuth redirect, not XHR, so this is a
- * plain URL to navigate to. Auth rides on Clerk cookies (same-site deploys);
- * an Authorization header cannot be attached to a top-level navigation.
+ * plain URL to navigate to. Auth rides on session cookies (same-site
+ * deploys); an Authorization header cannot be attached to a top-level
+ * navigation.
  */
 export function instagramConnectUrl(): string {
   return `${API_URL}/api/connect/instagram`;

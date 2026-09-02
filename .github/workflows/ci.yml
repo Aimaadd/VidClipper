@@ -22,6 +22,10 @@ jobs:
       - run: npm run lint
       - run: npm run test
       - run: npm run build
+        env:
+          # Build-only placeholder; Better Auth validates the secret eagerly at
+          # build. The real value is injected at runtime in production.
+          BETTER_AUTH_SECRET: build-time-placeholder-not-used-at-runtime
 
   backend:
     runs-on: ubuntu-latest

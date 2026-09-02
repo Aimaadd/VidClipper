@@ -25,7 +25,7 @@ Responsibilities:
 FastAPI
 SQLAlchemy
 PostgreSQL
-Clerk
+Better Auth (self-hosted in the Next.js app)
 SQS
 
 Responsibilities:

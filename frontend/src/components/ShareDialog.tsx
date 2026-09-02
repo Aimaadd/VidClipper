@@ -1,7 +1,8 @@
 "use client";
 
-import { SignedIn, SignedOut, SignInButton, useClerk } from "@clerk/nextjs";
 import { useCallback, useEffect, useState } from "react";
+
+import { SignInDialog } from "@/components/SignInDialog";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -26,7 +27,9 @@ import {
   type PublishJob,
   type PublishTarget,
 } from "@/lib/api";
+import { linkProvider } from "@/lib/auth-client";
 import { useAuthToken } from "@/lib/auth-context";
+import { providerForTarget } from "@/lib/auth-providers";
 import {
   DEFAULT_TIKTOK_PRIVACY,
   PUBLISH_POLL_INTERVAL_MS,
@@ -42,8 +45,6 @@ import {
   xIntentUrl,
   type TikTokPrivacy,
 } from "@/lib/share";
-
-const clerkEnabled = !!process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY;
 
 interface RowState {
   selected: boolean;
@@ -68,23 +69,19 @@ function shareUrlFor(clip: Clip): string {
 
 /**
  * Share button for a completed clip. Signed-in users get the publish dialog;
- * signed-out users are prompted to sign in first; when Clerk is not
- * configured the dialog only offers the zero-auth copy-link and X intent.
+ * signed-out users are prompted to sign in first.
  */
 export function ShareDialog({ clip }: { clip: Clip }) {
-  if (!clerkEnabled) return <LinkOnlyShareDialog clip={clip} />;
-  return (
-    <>
-      <SignedIn>
-        <PublishShareDialog clip={clip} />
-      </SignedIn>
-      <SignedOut>
-        <SignInButton mode="modal">
-          <Button variant="outline">Share to Platforms</Button>
-        </SignInButton>
-      </SignedOut>
-    </>
-  );
+  const { isSignedIn } = useAuthToken();
+  if (!isSignedIn) {
+    return (
+      <SignInDialog
+        triggerLabel="Share to Platforms"
+        description="Sign in to publish this clip to your platforms."
+      />
+    );
+  }
+  return <PublishShareDialog clip={clip} />;
 }
 
 /** Copy-link and X-intent sharing, used with and without publish support. */
@@ -121,29 +118,8 @@ function ShareLinkActions({ clip }: { clip: Clip }) {
   );
 }
 
-/** Fallback when Clerk is not configured: link sharing only. */
-function LinkOnlyShareDialog({ clip }: { clip: Clip }) {
-  return (
-    <Dialog>
-      <DialogTrigger render={<Button variant="outline" />}>
-        Share to Platforms
-      </DialogTrigger>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Share Clip</DialogTitle>
-          <DialogDescription>
-            Sign-in is not available, so publish directly with a link instead.
-          </DialogDescription>
-        </DialogHeader>
-        <ShareLinkActions clip={clip} />
-      </DialogContent>
-    </Dialog>
-  );
-}
-
 function PublishShareDialog({ clip }: { clip: Clip }) {
   const { getToken } = useAuthToken();
-  const clerk = useClerk();
 
   const [open, setOpen] = useState(false);
   const [connections, setConnections] = useState<Connection[] | null>(null);
@@ -278,7 +254,6 @@ function PublishShareDialog({ clip }: { clip: Clip }) {
                 connection={connectionFor(connections, target)}
                 row={rows[target]}
                 onRowChange={(patch) => setRow(target, patch)}
-                onOpenProfile={() => clerk.openUserProfile()}
                 onDisconnectInstagram={disconnectIg}
               />
             ))}
@@ -363,20 +338,19 @@ function PlatformRow({
   connection,
   row,
   onRowChange,
-  onOpenProfile,
   onDisconnectInstagram,
 }: {
   target: PublishTarget;
   connection: Connection;
   row: RowState;
   onRowChange: (patch: Partial<RowState>) => void;
-  onOpenProfile: () => void;
   onDisconnectInstagram: () => void;
 }) {
   const publishable = isPublishable(connection);
   const isInstagram = target === "instagram";
-  // Instagram connects through the API's OAuth redirect; the Clerk providers
-  // (Google/TikTok/X…) are linked in Clerk's own profile modal.
+  const provider = providerForTarget(target);
+  // Instagram connects through the API's OAuth redirect; the other targets
+  // link their provider via Better Auth with the publish scopes.
   const connectAction = isInstagram ? (
     <Button
       variant="outline"
@@ -387,9 +361,15 @@ function PlatformRow({
       {connection.connected ? "Reconnect to Allow Posting" : "Connect"}
     </Button>
   ) : (
-    <Button variant="outline" size="sm" onClick={onOpenProfile}>
-      {connection.connected ? "Reconnect to Allow Posting" : "Connect"}
-    </Button>
+    provider && (
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={() => void linkProvider(provider)}
+      >
+        {connection.connected ? "Reconnect to Allow Posting" : "Connect"}
+      </Button>
+    )
   );
 
   return (

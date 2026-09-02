@@ -58,7 +58,6 @@ jobs:
           IMAGE=${{ steps.ecr.outputs.registry }}/vidclipper/frontend:${{ github.sha }}
           docker build \
             --build-arg NEXT_PUBLIC_API_URL=${{ vars.NEXT_PUBLIC_API_URL }} \
-            --build-arg NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=${{ vars.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY }} \
             -t "$IMAGE" frontend
           docker push "$IMAGE"
 

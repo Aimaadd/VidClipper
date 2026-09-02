@@ -18,11 +18,11 @@ from app.aws import (
     s3_client,
     sqs_client,
 )
-from app.clerk_api import ClerkError, OAuthTokenUnavailableError, get_oauth_token
+from app.connections import ConnectionsError, OAuthTokenUnavailableError, get_access_token
 from app.config import get_settings
 from app.db import SessionLocal
 from app.models import (
-    CLERK_PROVIDER_FOR_TARGET,
+    AUTH_PROVIDER_FOR_TARGET,
     ClipJob,
     ClipStatus,
     PlatformConnection,
@@ -322,7 +322,7 @@ def _handle_publish_failure(
     return MessageOutcome.DELETE
 
 
-def _resolve_publish_token(job: PublishJob, clerk_user_id: str, db) -> tuple[str, str | None]:
+def _resolve_publish_token(job: PublishJob, auth_user_id: str, db) -> tuple[str, str | None]:
     """Return (access_token, account_id) for the target, or raise PublishError."""
     if job.target == PublishTarget.instagram:
         conn = db.scalar(
@@ -339,16 +339,16 @@ def _resolve_publish_token(job: PublishJob, clerk_user_id: str, db) -> tuple[str
             )
         return conn.access_token, conn.external_account_id
 
-    provider = CLERK_PROVIDER_FOR_TARGET[job.target]
+    provider = AUTH_PROVIDER_FOR_TARGET[job.target]
     try:
-        return get_oauth_token(clerk_user_id, provider), None
+        return get_access_token(db, auth_user_id, provider), None
     except OAuthTokenUnavailableError as exc:
         raise PublishError(
             str(exc),
             retryable=False,
             user_message=f"Reconnect your {job.target.value} account to publish",
         ) from exc
-    except ClerkError as exc:  # transient Clerk/network issue
+    except ConnectionsError as exc:  # transient network / provider issue
         raise PublishError(str(exc), retryable=True, user_message="Publishing failed") from exc
 
 
@@ -382,11 +382,11 @@ def process_publish_job(publish_job_id: str, receive_count: int = 1) -> MessageO
         title = job.title or (clip.video.title or "VidClipper clip")
         caption = job.caption or ""
         privacy = job.privacy or "private"
-        clerk_user_id = job.user.clerk_user_id
+        auth_user_id = job.user.auth_user_id
         s3_key = clip.s3_key
         public_url = clip_public_url(s3_key)
         try:
-            access_token, account_id = _resolve_publish_token(job, clerk_user_id, db)
+            access_token, account_id = _resolve_publish_token(job, auth_user_id, db)
         except PublishError as exc:
             return _handle_publish_failure(publish_job_id, exc, receive_count)
 

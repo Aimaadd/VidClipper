@@ -9,7 +9,6 @@ from pathlib import Path
 
 import pytest
 
-from app.clerk_api import OAuthTokenUnavailableError
 from app.models import (
     ClipJob,
     ClipStatus,
@@ -59,11 +58,11 @@ def fake_public_url(monkeypatch):
 def fake_token(monkeypatch):
     calls: list[tuple[str, str]] = []
 
-    def fake_get_oauth_token(clerk_user_id, provider):
-        calls.append((clerk_user_id, provider))
+    def fake_get_access_token(db, auth_user_id, provider):
+        calls.append((auth_user_id, provider))
         return f"{provider}-token"
 
-    monkeypatch.setattr(worker_main, "get_oauth_token", fake_get_oauth_token)
+    monkeypatch.setattr(worker_main, "get_access_token", fake_get_access_token)
     return calls
 
 
@@ -91,7 +90,7 @@ def make_publish_job(
     with_instagram_connection: bool = False,
 ) -> str:
     with session_factory() as db:
-        user = User(clerk_user_id="user_ck1")
+        user = User(auth_user_id="user_ba1")
         video = Video(
             platform=Platform.youtube,
             source_url="https://www.youtube.com/watch?v=abc123",
@@ -162,11 +161,11 @@ def test_success_completes_job_and_deletes_message(
     assert fake_download[0][1] == "clips/clip-1.mp4"
     (req, file_existed), = received
     assert file_existed is True
-    assert req.access_token == "google-token"  # youtube -> Clerk google provider
+    assert req.access_token == "google-token"  # youtube -> Better Auth "google"
     assert req.title == "My publish title"
     assert req.caption == "the caption"
     assert req.privacy == "private"
-    assert fake_token == [("user_ck1", "google")]
+    assert fake_token == [("user_ba1", "google")]
 
 
 def test_retryable_failure_below_limit_requeues_and_retains(
@@ -235,10 +234,10 @@ def test_missing_oauth_token_is_permanent_failure(
     job_id = make_publish_job(worker_db)
     received = fake_publisher(monkeypatch, PublishTarget.youtube)
 
-    def no_token(clerk_user_id, provider):
-        raise OAuthTokenUnavailableError("no google token for user")
+    def no_token(db, auth_user_id, provider):
+        raise worker_main.OAuthTokenUnavailableError("no google token for user")
 
-    monkeypatch.setattr(worker_main, "get_oauth_token", no_token)
+    monkeypatch.setattr(worker_main, "get_access_token", no_token)
 
     outcome = worker_main.process_publish_job(job_id, receive_count=1)
 
@@ -258,10 +257,10 @@ def test_instagram_uses_public_url_and_skips_download(
     )
     received = fake_publisher(monkeypatch, PublishTarget.instagram)
 
-    def unexpected_token_call(clerk_user_id, provider):
-        raise AssertionError("Instagram must not use Clerk tokens")
+    def unexpected_token_call(db, auth_user_id, provider):
+        raise AssertionError("Instagram must not use Better Auth provider tokens")
 
-    monkeypatch.setattr(worker_main, "get_oauth_token", unexpected_token_call)
+    monkeypatch.setattr(worker_main, "get_access_token", unexpected_token_call)
 
     outcome = worker_main.process_publish_job(job_id, receive_count=1)
 

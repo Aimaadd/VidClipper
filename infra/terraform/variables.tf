@@ -100,8 +100,35 @@ variable "acm_certificate_arn" {
   default     = ""
 }
 
-variable "clerk_issuer" {
-  description = "Clerk issuer URL (empty disables auth verification)"
+# Social-provider OAuth client IDs. Public identifiers, safe as plain env;
+# the matching secrets live in Secrets Manager (see secrets.tf) and are set
+# out-of-band. Empty until each provider app is registered (docs/SSO-SETUP.md).
+variable "google_client_id" {
+  description = "Google OAuth client ID (Better Auth login + YouTube upload)"
+  type        = string
+  default     = ""
+}
+
+variable "tiktok_client_key" {
+  description = "TikTok OAuth client key"
+  type        = string
+  default     = ""
+}
+
+variable "x_client_id" {
+  description = "X (Twitter) OAuth client ID"
+  type        = string
+  default     = ""
+}
+
+variable "twitch_client_id" {
+  description = "Twitch OAuth client ID (login/linking only)"
+  type        = string
+  default     = ""
+}
+
+variable "kick_client_id" {
+  description = "Kick OAuth client ID (login/linking only)"
   type        = string
   default     = ""
 }

@@ -8,9 +8,11 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 ARG NEXT_PUBLIC_API_URL
-ARG NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY
-ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL \
-    NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=$NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY
+ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
+# Better Auth is instantiated at build time (route collection) and warns on a
+# missing secret. This build-only placeholder keeps the build clean; the real
+# secret is injected at runtime from Secrets Manager.
+ENV BETTER_AUTH_SECRET=build-time-placeholder-not-used-at-runtime
 RUN npm run build
 
 FROM node:24-alpine AS runner

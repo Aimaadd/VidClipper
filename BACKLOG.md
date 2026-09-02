@@ -106,6 +106,34 @@ cookies or a signed-state param on cross-origin deploys; TikTok multi-chunk
 upload for very large clips; per-plan gating of publishing ties into
 monetization.
 
+## Migration — Clerk -> Better Auth (2026-09-02)
+
+Replaced Clerk with self-hosted Better Auth (1.7.2) in the Next.js app; data
+in our existing Postgres, $0. Email + Google login; account linking for
+Twitch/TikTok/X/Kick (Twitch/Kick link-only). Provider OAuth tokens stored
+plaintext in Better Auth's `account` table (RDS-encrypted at rest) and
+refreshed Python-side by the worker so publishing needs no auth-vendor API.
+
+- Backend: auth.py verifies Better Auth RS256 session JWTs via its JWKS
+  (sub = auth_user_id); migration 0006 renamed users.clerk_user_id ->
+  auth_user_id; clerk_api.py replaced by connections.py (reads the `account`
+  table + refreshes Google/TikTok/X tokens); migration 0007 provisions Better
+  Auth's tables (user/session/account/verification/jwks) so one Alembic path
+  builds the whole schema.
+- Frontend: Better Auth server config + client, JWT plugin (RS256), pg Pool,
+  gated social providers, account linking (allowDifferentEmails); Clerk
+  components replaced by a sign-in dialog + Connected Accounts panel;
+  @clerk/nextjs removed.
+- Infra: Clerk secret -> better-auth-secret + per-provider OAuth secrets;
+  frontend task gets a node-form DATABASE_URL and DB access; docs/SSO-SETUP.md
+  rewritten for direct provider registration.
+
+Verified live: email sign-up -> session -> RS256 JWT -> FastAPI verifies via
+JWKS -> user provisioned by auth_user_id (200); no-auth 401. Tests: 376
+backend + 142 frontend; lint/build (clean with BETTER_AUTH_SECRET set),
+terraform validate, compose config all green. Connections endpoint
+Postgres-abort bug fixed (db.rollback() on the degrade path).
+
 Follow-ups (P2/P3): enable the full render probe in the canary once deployed;
 verify ffmpeg has libass in any future base-image change; consider
 subject/face auto-tracking for regions; per-plan gating of vertical/caption

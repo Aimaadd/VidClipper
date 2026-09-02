@@ -39,16 +39,17 @@ they are heavier and are the natural paid-tier feature.
 
 ## Accounts and publishing
 
-Sign-in and account linking are handled by Clerk with Google, Twitch, TikTok
-and X SSO, plus Kick as a custom OAuth provider (sign-in/linking only). Users
-can link multiple providers to one VidClipper account via Clerk's connected-
-accounts UI.
+Sign-in and account linking are handled by Better Auth (self-hosted in the
+Next.js app, data in our Postgres) with email/password + Google login, and
+account linking for Twitch, TikTok, X, and Kick (Twitch/Kick are sign-in and
+linking only — no upload API). Users can link multiple providers to one
+VidClipper account via the Connected Accounts UI.
 
 From a finished clip, signed-in users can publish directly to YouTube Shorts,
 TikTok, X, and Instagram Reels. Publishing runs as jobs on the existing SQS
 worker (same retry/DLQ/heartbeat/sweep machinery as clip extraction). Tokens
-for Google/TikTok/X come from Clerk's token wallet; Instagram uses a first-
-party Business Login connection. Copy-link and an X web-intent remain as
+for Google/TikTok/X are stored by Better Auth in our Postgres and refreshed by
+the worker; Instagram uses a first-party Business Login connection. Copy-link and an X web-intent remain as
 no-connection fallbacks. Public posting on each platform depends on that
 platform's app review/audit (see docs/SSO-SETUP.md); the flow is fully
 functional in each platform's dev/sandbox tier before then.

@@ -46,13 +46,14 @@ class PublishTarget(str, enum.Enum):
     instagram = "instagram"
 
 
-# Which Clerk social-connection provider backs each publish target's token.
-# Instagram is not a Clerk provider (see platform_connections). YouTube uploads
-# use the Google connection's youtube.upload scope.
-CLERK_PROVIDER_FOR_TARGET: dict[PublishTarget, str] = {
+# Which Better Auth provider (account.providerId) backs each publish target's
+# token. Instagram is not a Better Auth provider (see platform_connections).
+# YouTube uploads use the Google connection's youtube.upload scope; X is the
+# "twitter" provider in Better Auth.
+AUTH_PROVIDER_FOR_TARGET: dict[PublishTarget, str] = {
     PublishTarget.youtube: "google",
     PublishTarget.tiktok: "tiktok",
-    PublishTarget.x: "x",
+    PublishTarget.x: "twitter",
 }
 
 
@@ -60,7 +61,8 @@ class User(Base):
     __tablename__ = "users"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    clerk_user_id: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    # Better Auth user id (JWT `sub`). One VidClipper account per auth user.
+    auth_user_id: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     email: Mapped[str | None] = mapped_column(String(320), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -157,10 +159,10 @@ class PublishJob(Base):
 
 
 class PlatformConnection(Base):
-    """A first-party OAuth connection Clerk does not manage (Instagram).
+    """A first-party OAuth connection Better Auth does not manage (Instagram).
 
-    Clerk-managed providers (Google/Twitch/TikTok/X) are read via the Clerk
-    Backend API and are not stored here.
+    Better Auth-managed providers (Google/Twitch/TikTok/X) live in its own
+    `account` table and are read via app.connections, not stored here.
     """
 
     __tablename__ = "platform_connections"

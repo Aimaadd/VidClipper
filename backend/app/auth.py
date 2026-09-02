@@ -1,8 +1,11 @@
-"""Clerk JWT verification.
+"""Better Auth session verification.
 
-Clerk session tokens are RS256 JWTs signed with keys published at
-{issuer}/.well-known/jwks.json. When CLERK_ISSUER is unset (local dev
-without auth), every request is treated as anonymous.
+Better Auth (running in the Next.js app) issues RS256 session JWTs and
+publishes its signing keys at {better_auth_url}/api/auth/jwks. The token
+subject (`sub`) is the Better Auth user id, which we store on our own
+`users` row as `auth_user_id`. When better_auth_url is unset (local dev
+without the auth server), requests without a token are anonymous and any
+presented token is rejected.
 """
 
 from functools import lru_cache
@@ -20,10 +23,10 @@ from app.models import User
 
 @lru_cache
 def _jwks_client() -> jwt.PyJWKClient | None:
-    issuer = get_settings().clerk_issuer
-    if not issuer:
+    jwks_url = get_settings().jwks_url()
+    if not jwks_url:
         return None
-    return jwt.PyJWKClient(f"{issuer.rstrip('/')}/.well-known/jwks.json")
+    return jwt.PyJWKClient(jwks_url)
 
 
 def _verify_token(token: str) -> dict:
@@ -37,18 +40,11 @@ def _verify_token(token: str) -> dict:
             token,
             signing_key.key,
             algorithms=["RS256"],
-            issuer=settings.clerk_issuer.rstrip("/"),
-            options={"verify_aud": False},
+            issuer=settings.better_auth_url.rstrip("/") if settings.better_auth_url else None,
+            options={"verify_aud": False, "verify_iss": bool(settings.better_auth_url)},
         )
     except jwt.PyJWTError as exc:
         raise HTTPException(status_code=401, detail="Invalid token") from exc
-
-    if settings.clerk_authorized_parties:
-        # A missing azp is as suspect as a wrong one: tokens minted for other
-        # applications on the same Clerk instance must not be accepted here.
-        allowed = {p.strip() for p in settings.clerk_authorized_parties.split(",")}
-        if claims.get("azp") not in allowed:
-            raise HTTPException(status_code=401, detail="Invalid token origin")
 
     if not claims.get("sub"):
         raise HTTPException(status_code=401, detail="Invalid token")
@@ -56,21 +52,21 @@ def _verify_token(token: str) -> dict:
 
 
 def _get_or_create_user(db: Session, claims: dict) -> User:
-    clerk_id = claims["sub"]
-    user = db.scalar(select(User).where(User.clerk_user_id == clerk_id))
+    auth_id = claims["sub"]
+    user = db.scalar(select(User).where(User.auth_user_id == auth_id))
     if user is not None:
         return user
 
-    # Concurrent first requests race on the unique clerk_user_id constraint;
+    # Concurrent first requests race on the unique auth_user_id constraint;
     # the loser rolls back and adopts the winner's row (works on SQLite and
     # Postgres alike, unlike dialect-specific ON CONFLICT).
-    user = User(clerk_user_id=clerk_id, email=claims.get("email"))
+    user = User(auth_user_id=auth_id, email=claims.get("email"))
     db.add(user)
     try:
         db.commit()
     except IntegrityError:
         db.rollback()
-        user = db.scalar(select(User).where(User.clerk_user_id == clerk_id))
+        user = db.scalar(select(User).where(User.auth_user_id == auth_id))
         if user is None:
             raise
     return user

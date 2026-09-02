@@ -11,8 +11,8 @@ workers fetch only the HLS/DASH segments covering the requested range
   platform's own player for scrubbing, dual-thumb timeline slider for
   in/out points, share pages at `/c/{slug}` with OG tags.
 - `backend/` — FastAPI API + SQS worker sharing one package and one image.
-  - `app/` — resolve endpoint (yt-dlp metadata), clip job CRUD, Clerk JWT
-    verification, SQLAlchemy models + Alembic migrations.
+  - `app/` — resolve endpoint (yt-dlp metadata), clip job CRUD, Better Auth
+    session-JWT verification, SQLAlchemy models + Alembic migrations.
   - `worker/` — SQS long-polling consumer running yt-dlp + ffmpeg, uploads
     finished clips to S3.
 - `infra/terraform/` — AWS: VPC, ECS Fargate (api / worker / frontend),
@@ -39,8 +39,8 @@ npm run dev
 Paste a YouTube or Twitch VOD URL on the home page and create a clip.
 Clips are served from LocalStack at `http://localhost:4566`.
 
-Auth is optional locally: set the Clerk keys in `frontend/.env.local` and
-`CLERK_ISSUER` on the API to enable sign-in and clip history.
+Auth is optional locally: set the Better Auth keys in `frontend/.env.local` and
+`BETTER_AUTH_URL` on the API to enable sign-in and clip history.
 
 ### Backend without Docker
 
@@ -62,7 +62,7 @@ uv venv --python 3.12 .venv && uv pip install -r requirements.txt
    ECS services.
 
 Configuration knobs live in `infra/terraform/variables.tf` (worker fleet
-size, clip retention days, DB instance class, Clerk issuer, CORS origins).
+size, clip retention days, DB instance class, provider OAuth credentials, CORS origins).
 
 ## Notes
 

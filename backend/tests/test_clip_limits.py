@@ -33,7 +33,7 @@ def video(db_session):
 
 @pytest.fixture()
 def user(db_session):
-    user = User(clerk_user_id="user_test_123", email="test@example.com")
+    user = User(auth_user_id="user_test_123", email="test@example.com")
     db_session.add(user)
     db_session.commit()
     return user
