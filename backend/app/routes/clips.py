@@ -41,11 +41,14 @@ def _as_utc(value: datetime) -> datetime:
 
 def _is_expired(clip: ClipJob) -> bool:
     """The S3 lifecycle rule deletes objects after clip_retention_days; the DB
-    is never told, so expiry is derived from the completion timestamp."""
+    is never told, so expiry is derived from the completion timestamp.
+    completed_at is authoritative (updated_at moves on any later row touch,
+    which would wrongly revive a URL to a deleted object)."""
     if clip.status != ClipStatus.completed:
         return False
+    completed = clip.completed_at or clip.updated_at
     retention = timedelta(days=get_settings().clip_retention_days)
-    return utcnow() - _as_utc(clip.updated_at) > retention
+    return utcnow() - _as_utc(completed) > retention
 
 
 def _to_out(clip: ClipJob) -> ClipOut:

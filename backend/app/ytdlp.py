@@ -44,7 +44,9 @@ _VIDEO_URL_PATTERNS: list[tuple[Platform, re.Pattern[str]]] = [
     (
         Platform.kick,
         re.compile(
-            r"^https?://(?:www\.)?kick\.com/[A-Za-z0-9_.-]+/videos/([A-Za-z0-9-]+)(?:[/?#]|$)",
+            # Channel segment must start alphanumeric: rejects "." / ".."
+            # path segments while allowing real channel names.
+            r"^https?://(?:www\.)?kick\.com/[A-Za-z0-9][A-Za-z0-9_.-]*/videos/([A-Za-z0-9-]+)(?:[/?#]|$)",
             re.I,
         ),
     ),

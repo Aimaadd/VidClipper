@@ -16,7 +16,10 @@ def new_uuid() -> str:
 
 
 def new_slug() -> str:
-    return secrets.token_urlsafe(6)
+    # 96 bits: share slugs are public capability URLs, so make brute force
+    # infeasible even against an un-rate-limited endpoint. 16 chars fits the
+    # String(16) column exactly.
+    return secrets.token_urlsafe(12)
 
 
 class Base(DeclarativeBase):

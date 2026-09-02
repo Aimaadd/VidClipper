@@ -28,6 +28,13 @@ function Slider({
       ? defaultValue
       : [min, max]
 
+  // When two thumbs sit close together their labels overlap; stagger the
+  // second label onto an upper row instead of letting them collide.
+  const staggerLabels =
+    _values.length === 2 &&
+    max > min &&
+    (_values[1] - _values[0]) / (max - min) < 0.13
+
   return (
     <SliderPrimitive.Root
       className={cn("data-horizontal:w-full data-vertical:h-full", className)}
@@ -60,7 +67,10 @@ function Slider({
             {formatLabel && (
               <span
                 aria-hidden="true"
-                className="pointer-events-none absolute -top-6 left-1/2 -translate-x-1/2 text-xs font-medium whitespace-nowrap text-foreground tabular-nums select-none"
+                className={cn(
+                  "pointer-events-none absolute left-1/2 -translate-x-1/2 text-xs font-medium whitespace-nowrap text-foreground tabular-nums select-none",
+                  staggerLabels && index === 1 ? "-top-10" : "-top-6",
+                )}
               >
                 {formatLabel(_values[index], index)}
               </span>

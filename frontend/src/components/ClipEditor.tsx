@@ -124,7 +124,7 @@ export function ClipEditor({ video }: Props) {
         <CardContent className="flex flex-col gap-5 pt-6">
           <div className="flex flex-col gap-1.5">
             <Slider
-              className="pt-6"
+              className="pt-10"
               min={0}
               max={Math.ceil(duration)}
               step={1}

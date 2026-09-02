@@ -24,8 +24,10 @@ class VideoOut(BaseModel):
 
 class ClipCreateRequest(BaseModel):
     video_id: str
-    start_seconds: float = Field(ge=0)
-    end_seconds: float = Field(gt=0)
+    # allow_inf_nan=False: inf inputs make end-start NaN, which fails OPEN
+    # through the max-duration comparison guards.
+    start_seconds: float = Field(ge=0, allow_inf_nan=False)
+    end_seconds: float = Field(gt=0, allow_inf_nan=False)
 
 
 class ClipOut(BaseModel):

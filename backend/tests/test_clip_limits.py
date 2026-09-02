@@ -117,3 +117,21 @@ class TestConcurrentJobsCap:
         resp = client.post(CLIPS_URL, json=_clip_body(video))
         assert resp.status_code == 201
         assert len(fake_sqs.sent) == 1
+
+
+class TestNonFiniteInputs:
+    def test_infinite_bounds_rejected(self, client, video, fake_sqs):
+        # inf - inf = NaN, which fails OPEN through the duration comparisons;
+        # pydantic must reject non-finite floats outright (allow_inf_nan=False).
+        # Sent as a raw body: Python's json parser accepts the non-standard
+        # "Infinity" token, which is how a client smuggles inf past JSON.
+        resp = client.post(
+            CLIPS_URL,
+            content=(
+                '{"video_id": "%s", "start_seconds": Infinity, "end_seconds": Infinity}'
+                % video.id
+            ),
+            headers={"Content-Type": "application/json"},
+        )
+        assert resp.status_code == 422
+        assert fake_sqs.sent == []

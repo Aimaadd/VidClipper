@@ -7,6 +7,7 @@ approximation is acceptable for abuse control; WAF rate rules on the ALB are
 the backstop for distributed attacks.
 """
 
+import ipaddress
 import math
 import threading
 import time
@@ -49,6 +50,13 @@ class SlidingWindowLimiter:
                 retry_after = hits[0] + self.window_seconds - now
                 return max(retry_after, 0.0)
             hits.append(now)
+            # Opportunistic eviction so the key map doesn't grow without
+            # bound with client churn: drop other keys whose windows have
+            # fully expired (cheap: only when the map is getting large).
+            if len(self._hits) > 10_000:
+                stale = [k for k, d in self._hits.items() if not d or d[-1] <= cutoff]
+                for k in stale:
+                    del self._hits[k]
             return None
 
     def reset(self) -> None:
@@ -63,11 +71,20 @@ def reset_all_limiters() -> None:
 
 
 def client_ip(request: Request) -> str:
-    """First X-Forwarded-For entry when present (we sit behind an ALB),
-    else the direct peer address."""
+    """Client IP for rate-limit keying.
+
+    We sit behind an ALB, which APPENDS the true peer address as the LAST
+    X-Forwarded-For entry; every earlier entry is client-supplied and
+    spoofable. Take the last entry and require it to parse as a real IP —
+    anything else falls back to the direct peer address.
+    """
     forwarded = request.headers.get("x-forwarded-for")
     if forwarded:
-        return forwarded.split(",")[0].strip()
+        candidate = forwarded.rsplit(",", 1)[-1].strip()
+        try:
+            return str(ipaddress.ip_address(candidate))
+        except ValueError:
+            pass
     return request.client.host if request.client else "unknown"
 
 

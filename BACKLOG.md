@@ -16,11 +16,21 @@ P0-8 (stream-copy default + re-encode fallback), P0-9, P1-2, P1-4, P1-5
 (azp/race/startup warning + prod Terraform guard), P1-6, P1-7, P1-9, P1-10,
 P1-11 (state-bucket bootstrap pending AWS), P1-12, P1-13, P1-14, P1-15,
 P1-16, P2-1.
+DONE (wave 3): P0-6 (bgutil PO token plugin + sidecar in compose/ECS).
+Post-implementation review fixes (security/perf/UI re-audits, all P1 findings
+closed): XFF last-entry + IP validation + limiter eviction, copy-path remux
+no longer trims the requested ending (padded window delivered instead),
+inf/NaN clip bounds rejected (+422 serialization handler), expiry derived
+from completed_at, Kick channel regex hardened, 96-bit share slugs, deploy
+jq patches containers by name, `--` separators in worker commands, slider
+label stagger on close thumbs, share fetch 5s timeout, branded 404.
 PARTIAL: P1-1 (pin + nightly CI canary + dependabot done; prod-side canary
-metric open), P1-3 (tier 1 done, 173 backend + 37 frontend tests in CI;
-tiers 2–3 = P2-11), P1-8 (JOB_SUMMARY logs, phase timestamps, SNS-wired
-alarms done; CloudWatch EMF metrics open).
-OPEN: P0-6 (YouTube PO tokens — last P0), remaining P2/P3.
+metric open), P1-3 (tier 1 done; tiers 2–3 = P2-11), P1-8 (JOB_SUMMARY logs,
+phase timestamps, SNS-wired alarms done; CloudWatch EMF metrics open).
+OPEN: remaining P2/P3 (no P0/P1 items remain). New P2 noted from perf
+review: queue-age alarm can false-positive on retryable-failure retention
+(alarms.tf); codec-gate fallback re-downloads instead of transcoding the
+local section (clipper.py).
 
 ---
 

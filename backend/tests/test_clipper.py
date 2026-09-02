@@ -187,21 +187,23 @@ def test_copy_command_construction(runner, tmp_path):
     assert result.output_bytes == result.output.stat().st_size
 
 
-def test_copy_trim_command_construction(runner, tmp_path):
+def test_copy_remux_command_construction(runner, tmp_path):
     copy_success_probes(runner)
     extract_clip(SOURCE_URL, START, END, tmp_path)
 
     assert len(runner.ffmpeg_calls) == 1
-    trim = runner.ffmpeg_calls[0]
-    ss_idx = trim.index("-ss")
-    assert trim[ss_idx + 1] == "0"
-    t_idx = trim.index("-t")
-    assert trim[t_idx + 1] == f"{REQUESTED:.3f}"  # padding tail cut to requested length
-    c_idx = trim.index("-c")
-    assert trim[c_idx + 1] == "copy"  # no re-encode in the trim pass
-    assert "+faststart" in trim
-    assert trim[-1] == str(tmp_path / "clip.mp4")
-    assert trim[trim.index("-i") + 1] == str(tmp_path / "section.mp4")
+    remux = runner.ffmpeg_calls[0]
+    # The padded section must NOT be trimmed to the requested duration: the
+    # copy download starts up to one GOP before the requested start, so a
+    # duration cut would silently drop the requested ENDING. The remux keeps
+    # the padded window and only rewrites the container for faststart.
+    assert "-ss" not in remux
+    assert "-t" not in remux
+    c_idx = remux.index("-c")
+    assert remux[c_idx + 1] == "copy"  # no re-encode in the remux pass
+    assert "+faststart" in remux
+    assert remux[-1] == str(tmp_path / "clip.mp4")
+    assert remux[remux.index("-i") + 1] == str(tmp_path / "section.mp4")
 
 
 # ---------------------------------------------------------------------------

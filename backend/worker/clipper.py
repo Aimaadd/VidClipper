@@ -9,13 +9,16 @@ Copy path (default, P0-8 step 2)
     near-zero CPU, no generational quality loss. The input-side seek lands on
     the keyframe *before* the requested start, shifting the effective window
     back by up to one GOP. We therefore pad the section end by
-    SECTION_END_PAD so the requested end is always downloaded, then locally
-    trim the file to the requested duration with `-ss 0 -t <duration> -c copy`
-    (position 0 of a copied section is always decodable, so the trim is safe).
+    SECTION_END_PAD so the requested end is always downloaded, then remux the
+    padded section locally with faststart. The padding is intentionally NOT
+    trimmed off: the keyframe shift is unknowable after the remux resets
+    timestamps, so trimming to the requested duration would cut up to a GOP
+    off the requested ENDING.
 
-    Residual imprecision: the delivered window may start up to one GOP
-    (typically 1-6s) before the requested start; its duration is accurate to
-    one packet. Frame-accurate cuts require the re-encode path.
+    Residual imprecision: the delivered clip starts up to one GOP (typically
+    1-6s) before the requested start and runs up to SECTION_END_PAD past the
+    requested end — it always CONTAINS the full requested range. Frame-
+    accurate cuts require the re-encode path.
 
 Re-encode path (fallback)
     --force-keyframes-at-cuts makes ffmpeg re-encode at the cut points, so
@@ -45,12 +48,12 @@ logger = logging.getLogger(__name__)
 # granularity anyway).
 SECTION_END_PAD = 10.0
 
-# Duration tolerance for the copy path *before* the local trim: the download
-# may exceed requested+SECTION_END_PAD by up to one GOP (start keyframe
-# shift), and may fall short when the padded end runs past the source's end.
+# Duration tolerance for the copy path: the download may exceed
+# requested+SECTION_END_PAD by up to one GOP (start keyframe shift), and may
+# fall short when the padded end runs past the source's end.
 GOP_TOLERANCE_SECONDS = 6.0
 
-# Duration tolerance after the trim / on the re-encode path.
+# Duration tolerance on the re-encode path (frame-accurate cuts).
 DURATION_TOLERANCE_SECONDS = 2.0
 
 # P1-2 size guardrails.
@@ -377,7 +380,7 @@ def _extract_copy(
 ) -> ExtractionResult:
     requested = end_seconds - start_seconds
     # Pad the end so the GOP-shifted window still contains the requested end;
-    # the padding tail is cut by the local trim below.
+    # the padding stays in the delivered clip (see module docstring).
     section = f"*{start_seconds:.3f}-{end_seconds + SECTION_END_PAD:.3f}"
     cmd = [
         "yt-dlp",
@@ -393,6 +396,7 @@ def _extract_copy(
         "-o", str(output_dir / "section.%(ext)s"),
         # PO token provider / operator overrides (P0-6); empty by default.
         *get_settings().ytdlp_runtime_args(),
+        "--",
         source_url,
     ]
     download_seconds = _run_ytdlp(cmd, timeout)
@@ -412,12 +416,12 @@ def _extract_copy(
         raise _CopyPathUnsuitable(
             f"codecs video={info.video_codecs} audio={info.audio_codecs}"
         )
-    output = _trim_copy(downloaded, output_dir / "clip.mp4", requested)
+    output = _remux_faststart(downloaded, output_dir / "clip.mp4")
     _validate_output(
         output,
         requested,
-        under_tolerance=DURATION_TOLERANCE_SECONDS,
-        over_tolerance=DURATION_TOLERANCE_SECONDS,
+        under_tolerance=GOP_TOLERANCE_SECONDS,
+        over_tolerance=SECTION_END_PAD + GOP_TOLERANCE_SECONDS,
     )
     return ExtractionResult(
         output=output,
@@ -456,6 +460,7 @@ def _extract_reencode(
         "-o", str(output_dir / "clip.%(ext)s"),
         # PO token provider / operator overrides (P0-6); empty by default.
         *get_settings().ytdlp_runtime_args(),
+        "--",
         source_url,
     ]
     download_seconds = _run_ytdlp(cmd, timeout)
@@ -477,16 +482,22 @@ def _extract_reencode(
     )
 
 
-def _trim_copy(source: Path, target: Path, duration: float) -> Path:
-    """Cut the SECTION_END_PAD tail: -ss 0 is keyframe-safe (a copied section
-    always begins at a keyframe) and -t cuts at a packet boundary, so this is
-    a pure stream copy — no decode, no quality loss."""
+def _remux_faststart(source: Path, target: Path) -> Path:
+    """Remux the copied section as-is with faststart for progressive playback.
+
+    We deliberately do NOT trim the section to the requested duration: the
+    copied download starts at the keyframe at-or-before the requested start
+    (a shift of 0..1 GOP), so cutting the first `requested` seconds would
+    drop up to a GOP of the requested ENDING — usually the payoff of the
+    clip. Instead the delivered clip keeps the full padded window: it always
+    contains the entire requested range, at the cost of starting up to one
+    GOP early and running up to SECTION_END_PAD long. Frame-accurate cuts
+    remain the re-encode path's job.
+    """
     cmd = [
         "ffmpeg",
         "-y",
-        "-ss", "0",
         "-i", str(source),
-        "-t", f"{duration:.3f}",
         "-c", "copy",
         "-movflags", "+faststart",
         str(target),
@@ -494,10 +505,10 @@ def _trim_copy(source: Path, target: Path, duration: float) -> Path:
     try:
         returncode, _, stderr = _run_process(cmd, timeout=TRIM_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired as exc:
-        raise ClipExtractionError("Clip trim timed out", retryable=True) from exc
+        raise ClipExtractionError("Clip remux timed out", retryable=True) from exc
     if returncode != 0 or not target.exists():
         tail = "\n".join(stderr.strip().splitlines()[-5:])
-        raise ClipExtractionError("Failed to trim clip", retryable=True, stderr_tail=tail)
+        raise ClipExtractionError("Failed to remux clip", retryable=True, stderr_tail=tail)
     return target
 
 

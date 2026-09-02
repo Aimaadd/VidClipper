@@ -73,13 +73,15 @@ jobs:
           set -euo pipefail
 
           register_revision() {
-            local family="$1" image="$2"
+            local family="$1" image="$2" container="$3"
+            # Patch by container NAME, never by index: task definitions also
+            # carry the pot-provider sidecar, and ordering is not guaranteed.
             aws ecs describe-task-definition \
               --task-definition "$family" \
               --query 'taskDefinition' \
               --output json \
-            | jq --arg image "$image" '
-                .containerDefinitions[0].image = $image
+            | jq --arg image "$image" --arg name "$container" '
+                (.containerDefinitions[] | select(.name == $name)).image = $image
                 | del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
                       .compatibilities, .registeredAt, .registeredBy)' \
             > /tmp/taskdef.json
@@ -92,9 +94,9 @@ jobs:
           BACKEND_IMAGE=${{ steps.ecr.outputs.registry }}/vidclipper/backend:${{ github.sha }}
           FRONTEND_IMAGE=${{ steps.ecr.outputs.registry }}/vidclipper/frontend:${{ github.sha }}
 
-          API_TD=$(register_revision "$ECS_CLUSTER-api" "$BACKEND_IMAGE")
-          WORKER_TD=$(register_revision "$ECS_CLUSTER-worker" "$BACKEND_IMAGE")
-          FRONTEND_TD=$(register_revision "$ECS_CLUSTER-frontend" "$FRONTEND_IMAGE")
+          API_TD=$(register_revision "$ECS_CLUSTER-api" "$BACKEND_IMAGE" "api")
+          WORKER_TD=$(register_revision "$ECS_CLUSTER-worker" "$BACKEND_IMAGE" "worker")
+          FRONTEND_TD=$(register_revision "$ECS_CLUSTER-frontend" "$FRONTEND_IMAGE" "frontend")
 
           echo "Registered: $API_TD"
           echo "Registered: $WORKER_TD"

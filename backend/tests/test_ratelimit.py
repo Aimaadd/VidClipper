@@ -97,17 +97,35 @@ class TestResolveEndpointRateLimit:
         )
         assert other.status_code == 200
 
-    def test_first_forwarded_for_entry_wins(self, client, fake_fetch):
-        # Same client IP behind different proxy chains counts as one budget.
-        for _ in range(10):
+    def test_last_forwarded_for_entry_wins(self, client, fake_fetch):
+        # The ALB appends the true peer as the LAST entry; earlier entries
+        # are client-supplied. Spoofing the leading entries must not create
+        # fresh budgets.
+        for i in range(10):
             client.post(
                 RESOLVE_URL,
                 json={"url": WATCH_URL},
-                headers={"X-Forwarded-For": "203.0.113.5, 10.0.0.1"},
+                headers={"X-Forwarded-For": f"10.0.0.{i}, 203.0.113.5"},
             )
         resp = client.post(
             RESOLVE_URL,
             json={"url": WATCH_URL},
-            headers={"X-Forwarded-For": "203.0.113.5, 10.9.9.9"},
+            headers={"X-Forwarded-For": "10.9.9.9, 203.0.113.5"},
         )
+        assert resp.status_code == 429
+
+    def test_garbage_forwarded_for_falls_back_to_peer(self, client, fake_fetch):
+        # A non-IP last entry must not become a rate-limit key.
+        for _ in range(10):
+            client.post(
+                RESOLVE_URL,
+                json={"url": WATCH_URL},
+                headers={"X-Forwarded-For": "not-an-ip"},
+            )
+        resp = client.post(
+            RESOLVE_URL,
+            json={"url": WATCH_URL},
+            headers={"X-Forwarded-For": "still-not-an-ip"},
+        )
+        # Both fall back to the same test-client peer address -> one budget.
         assert resp.status_code == 429

@@ -22,12 +22,14 @@ async function fetchClip(slug: string): Promise<ShareFetchResult> {
   try {
     const res = await fetch(`${API_URL}/api/clips/share/${slug}`, {
       cache: "no-store",
+      // A stalled API must not hang the page render indefinitely.
+      signal: AbortSignal.timeout(5000),
     });
     if (res.status === 404) return { kind: "not-found" };
     if (!res.ok) return { kind: "unavailable" };
     return { kind: "found", clip: await res.json() };
   } catch {
-    // API unreachable — render a branded error state instead of a 500.
+    // API unreachable or timed out — branded error state instead of a 500.
     return { kind: "unavailable" };
   }
 }
