@@ -5,6 +5,7 @@ import {
   SignedOut,
   SignInButton,
   UserButton,
+  useClerk,
 } from "@clerk/nextjs";
 import Link from "next/link";
 
@@ -12,6 +13,20 @@ import { BrandMark } from "@/components/BrandMark";
 import { Button } from "@/components/ui/button";
 
 const clerkEnabled = !!process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY;
+
+/**
+ * Opens Clerk's user profile modal on its "Connected accounts" section —
+ * where users link additional sign-in providers. Only mounted inside
+ * <SignedIn>, so useClerk always has a provider.
+ */
+function ConnectedAccountsButton() {
+  const clerk = useClerk();
+  return (
+    <Button variant="ghost" onClick={() => clerk.openUserProfile()}>
+      Connected Accounts
+    </Button>
+  );
+}
 
 export function Header() {
   return (
@@ -35,6 +50,7 @@ export function Header() {
                 >
                   My Clips
                 </Button>
+                <ConnectedAccountsButton />
                 <UserButton />
               </SignedIn>
               <SignedOut>

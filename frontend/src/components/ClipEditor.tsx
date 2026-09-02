@@ -5,6 +5,7 @@ import { useCallback, useRef, useState } from "react";
 
 import { IndeterminateProgress } from "@/components/IndeterminateProgress";
 import { OutputSettings } from "@/components/OutputSettings";
+import { ShareDialog } from "@/components/ShareDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -348,6 +349,7 @@ function ClipProgress({ clip, timedOut }: { clip: Clip; timedOut: boolean }) {
             >
               Download MP4
             </Button>
+            <ShareDialog clip={clip} />
             <Button variant="outline" onClick={copyShareLink}>
               <span aria-live="polite">
                 {copied ? "Copied" : "Copy Share Link"}

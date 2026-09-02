@@ -33,6 +33,34 @@ export interface Clip {
   expired?: boolean;
 }
 
+/** Social platform a clip can be published to. */
+export type PublishTarget = "youtube" | "tiktok" | "x" | "instagram";
+export type PublishStatus = "queued" | "processing" | "completed" | "failed";
+
+export interface Connection {
+  target: PublishTarget;
+  connected: boolean;
+  can_publish: boolean;
+  username: string | null;
+}
+
+/** One entry of the POST /api/clips/{id}/publish request body. */
+export interface PublishRequestTarget {
+  target: PublishTarget;
+  title?: string;
+  caption?: string;
+  privacy?: string;
+}
+
+export interface PublishJob {
+  id: string;
+  target: PublishTarget;
+  status: PublishStatus;
+  external_url: string | null;
+  error: string | null;
+  created_at: string;
+}
+
 export class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -63,6 +91,8 @@ async function request<T>(
     }
     throw new ApiError(res.status, detail);
   }
+  // 204 No Content (e.g. DELETE endpoints) has no body to parse.
+  if (res.status === 204) return undefined as T;
   return res.json();
 }
 
@@ -116,4 +146,40 @@ export function getSharedClip(slug: string): Promise<Clip> {
 
 export function listMyClips(token: string): Promise<Clip[]> {
   return request<Clip[]>("/api/clips/mine", {}, token);
+}
+
+export function listConnections(token: string | null): Promise<Connection[]> {
+  return request<Connection[]>("/api/connections", {}, token);
+}
+
+export function publishClip(
+  clipId: string,
+  targets: PublishRequestTarget[],
+  token: string | null,
+): Promise<PublishJob[]> {
+  return request<PublishJob[]>(
+    `/api/clips/${clipId}/publish`,
+    { method: "POST", body: JSON.stringify({ targets }) },
+    token,
+  );
+}
+
+export function listClipPublishes(
+  clipId: string,
+  token: string | null,
+): Promise<PublishJob[]> {
+  return request<PublishJob[]>(`/api/clips/${clipId}/publishes`, {}, token);
+}
+
+export function disconnectInstagram(token: string | null): Promise<void> {
+  return request<void>("/api/connections/instagram", { method: "DELETE" }, token);
+}
+
+/**
+ * Instagram connects via an API-side OAuth redirect, not XHR, so this is a
+ * plain URL to navigate to. Auth rides on Clerk cookies (same-site deploys);
+ * an Authorization header cannot be attached to a top-level navigation.
+ */
+export function instagramConnectUrl(): string {
+  return `${API_URL}/api/connect/instagram`;
 }

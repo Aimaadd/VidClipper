@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { API_URL, createClip, frameUrl } from "@/lib/api";
+import {
+  API_URL,
+  createClip,
+  disconnectInstagram,
+  frameUrl,
+  instagramConnectUrl,
+  publishClip,
+} from "@/lib/api";
 import type { RenderSpec } from "@/lib/render-spec";
 
 describe("frameUrl", () => {
@@ -59,5 +66,44 @@ describe("createClip render_spec wiring", () => {
     await createClip("vid-1", 5, 20, "tok", spec);
     const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
     expect(body.render_spec).toEqual(spec);
+  });
+});
+
+describe("publish endpoints", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("instagramConnectUrl points at the API redirect endpoint", () => {
+    expect(instagramConnectUrl()).toBe(`${API_URL}/api/connect/instagram`);
+  });
+
+  it("publishClip wraps targets in the request body with the bearer token", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(new Response(JSON.stringify([]), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await publishClip("clip-1", [{ target: "x", caption: "hi" }], "tok");
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe(`${API_URL}/api/clips/clip-1/publish`);
+    expect(init.method).toBe("POST");
+    expect(init.headers.Authorization).toBe("Bearer tok");
+    expect(JSON.parse(init.body as string)).toEqual({
+      targets: [{ target: "x", caption: "hi" }],
+    });
+  });
+
+  it("disconnectInstagram tolerates a 204 with no body", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(disconnectInstagram("tok")).resolves.toBeUndefined();
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe(`${API_URL}/api/connections/instagram`);
+    expect(init.method).toBe("DELETE");
   });
 });
