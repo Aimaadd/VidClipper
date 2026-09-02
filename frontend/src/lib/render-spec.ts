@@ -43,6 +43,56 @@ export const REQUIRED_REGIONS: Record<VerticalLayout, readonly RegionKey[]> = {
 /** Smallest normalized width/height a region may be resized to. */
 export const MIN_REGION_SIZE = 0.05;
 
+// --- Output geometry, mirrored from backend/worker/render.py -----------------
+
+export const OUTPUT_WIDTH = 1080;
+export const OUTPUT_HEIGHT = 1920;
+/** Fraction of the output height given to the camera slot in split layout. */
+export const SPLIT_CAMERA_RATIO = 0.33;
+/** PiP overlay width and margin from the frame edges, in output pixels. */
+export const PIP_WIDTH = 420;
+export const PIP_MARGIN = 40;
+/**
+ * The editor frame is a 16:9 box and the source frame is stretched to fill it
+ * (object-fill), so normalized [0,1] coordinates map linearly onto the source
+ * and a region's source-pixel crop aspect equals its on-screen aspect.
+ */
+export const EDITOR_FRAME_ASPECT = 16 / 9;
+
+/** (cameraH, screenH) for split layout: even pixels summing to 1920. */
+export function splitSlotHeights(): [number, number] {
+  let cameraH = Math.floor(OUTPUT_HEIGHT * SPLIT_CAMERA_RATIO);
+  cameraH -= cameraH % 2;
+  return [cameraH, OUTPUT_HEIGHT - cameraH];
+}
+
+/**
+ * Normalized w/h a region must keep so its crop exactly fills its output slot
+ * (the worker scale-COVERS each region, silently center-cropping mismatches).
+ * Null when the slot preserves the region's own aspect, so any shape is fine:
+ * fill fits the region inside a blurred pad, and the pip camera is scaled to
+ * a fixed width with height following.
+ *
+ * A slot of pixel ratio R needs a source crop of ratio R; under the 16:9
+ * editor model that is a normalized box of w/h = R / (16/9).
+ */
+export function regionAspect(
+  layout: VerticalLayout,
+  key: RegionKey,
+): number | null {
+  let slotRatio: number | null = null;
+  if (key === "screen") {
+    if (layout === "crop" || layout === "pip") {
+      slotRatio = OUTPUT_WIDTH / OUTPUT_HEIGHT;
+    } else if (layout === "split") {
+      slotRatio = OUTPUT_WIDTH / splitSlotHeights()[1];
+    }
+  } else if (key === "camera" && layout === "split") {
+    slotRatio = OUTPUT_WIDTH / splitSlotHeights()[0];
+  }
+  return slotRatio === null ? null : slotRatio / EDITOR_FRAME_ASPECT;
+}
+
 export const LAYOUT_OPTIONS: readonly {
   value: VerticalLayout;
   label: string;
@@ -100,13 +150,21 @@ export type ResizeCorner = "nw" | "ne" | "sw" | "se";
 /**
  * Move one corner of a region by a normalized delta. The opposite corner is
  * fixed; the moved edges are clamped to the frame and to MIN_REGION_SIZE.
+ *
+ * With an `aspect` (normalized w/h, from regionAspect) the box keeps exactly
+ * that ratio: the dominant axis of the delta drives the size and the other
+ * axis follows. Frame and minimum-size clamps shrink/grow both axes together
+ * so the ratio is never violated.
  */
 export function resizeRegion(
   r: Region,
   corner: ResizeCorner,
   dx: number,
   dy: number,
+  aspect?: number | null,
 ): Region {
+  if (aspect != null) return resizeRegionWithAspect(r, corner, dx, dy, aspect);
+
   let x1 = r.x;
   let y1 = r.y;
   let x2 = r.x + r.w;
@@ -124,6 +182,71 @@ export function resizeRegion(
   }
 
   return { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
+}
+
+function resizeRegionWithAspect(
+  r: Region,
+  corner: ResizeCorner,
+  dx: number,
+  dy: number,
+  aspect: number,
+): Region {
+  const east = corner === "ne" || corner === "se";
+  const south = corner === "sw" || corner === "se";
+  // The corner opposite the dragged one stays fixed.
+  const ax = east ? r.x : r.x + r.w;
+  const ay = south ? r.y : r.y + r.h;
+  // Where the dragged corner wants to go.
+  const mx = (east ? r.x + r.w : r.x) + dx;
+  const my = (south ? r.y + r.h : r.y) + dy;
+
+  // Candidate widths from each axis (negative = pointer crossed the anchor).
+  const wFromX = Math.max(east ? mx - ax : ax - mx, 0);
+  const wFromY = Math.max(south ? my - ay : ay - my, 0) * aspect;
+  // The dominant delta drives, so single-axis gestures (Shift+arrow) can
+  // shrink as well as grow.
+  let w = Math.abs(dx) >= Math.abs(dy) * aspect ? wFromX : wFromY;
+
+  // Frame bounds win over minimum size; both preserve the ratio.
+  const minW = Math.max(MIN_REGION_SIZE, MIN_REGION_SIZE * aspect);
+  const spaceX = east ? 1 - ax : ax;
+  const spaceY = south ? 1 - ay : ay;
+  const maxW = Math.max(Math.min(spaceX, spaceY * aspect), 0);
+  w = clamp(w, minW, maxW);
+  const h = w / aspect;
+
+  return {
+    x: east ? ax : ax - w,
+    y: south ? ay : ay - h,
+    w,
+    h,
+  };
+}
+
+/**
+ * Force a region to the given w/h ratio: keep its center and (roughly) its
+ * height, scale uniformly to fit the frame and MIN_REGION_SIZE, then pull the
+ * box back inside the frame. The ratio is exact in the result.
+ */
+export function snapRegionToAspect(r: Region, aspect: number): Region {
+  let h = Math.max(r.h, MIN_REGION_SIZE);
+  let w = h * aspect;
+  // Uniform scaling keeps the ratio exact through both clamps.
+  const shrink = Math.min(1 / w, 1 / h, 1);
+  w *= shrink;
+  h *= shrink;
+  const grow = Math.max(MIN_REGION_SIZE / w, MIN_REGION_SIZE / h, 1);
+  w *= grow;
+  h *= grow;
+
+  const cx = r.x + r.w / 2;
+  const cy = r.y + r.h / 2;
+  return {
+    x: clamp(cx - w / 2, 0, 1 - w),
+    y: clamp(cy - h / 2, 0, 1 - h),
+    w,
+    h,
+  };
 }
 
 export interface PixelBox {
@@ -165,19 +288,46 @@ export function regionFromPixels(
 const DEFAULT_CAMERA: Region = { x: 0.02, y: 0.6, w: 0.25, h: 0.35 };
 const FULL_FRAME: Region = { x: 0, y: 0, w: 1, h: 1 };
 
-/** Sensible starting regions for a layout. */
+/** Margin the default split camera keeps from the frame corner. */
+const CORNER_MARGIN = 0.02;
+
+/** Sensible starting regions for a layout; locked slots get exact aspects. */
 export function defaultRegions(layout: VerticalLayout): Regions {
-  const regions: Regions = { screen: { ...FULL_FRAME } };
+  const regions: Regions = {};
+
+  const screenAspect = regionAspect(layout, "screen");
+  regions.screen =
+    screenAspect === null
+      ? { ...FULL_FRAME }
+      : // Full height, centered — the tallest crop that fills the slot.
+        { x: (1 - screenAspect) / 2, y: 0, w: screenAspect, h: 1 };
+
   if (REQUIRED_REGIONS[layout].includes("camera")) {
-    regions.camera = { ...DEFAULT_CAMERA };
+    const cameraAspect = regionAspect(layout, "camera");
+    if (cameraAspect === null) {
+      regions.camera = { ...DEFAULT_CAMERA };
+    } else {
+      // Aspect-correct box in the bottom-left corner, like DEFAULT_CAMERA.
+      const w = 0.4;
+      const h = w / cameraAspect;
+      regions.camera = { x: CORNER_MARGIN, y: 1 - CORNER_MARGIN - h, w, h };
+    }
   }
   return regions;
+}
+
+/** True when the region's w/h already matches the aspect within rounding. */
+function matchesAspect(r: Region, aspect: number): boolean {
+  // round4 perturbs w and h by at most 5e-5 each; 1e-3 comfortably covers
+  // serialization noise while still catching genuinely free-form boxes.
+  return Math.abs(r.w - r.h * aspect) <= 1e-3;
 }
 
 /**
  * Regions to use after switching layouts: keep boxes the user already
  * positioned (including ones the new layout doesn't need, so switching back
- * is lossless) and add defaults for newly required ones.
+ * is lossless), add defaults for newly required ones, and snap boxes that
+ * violate the new layout's locked aspect (keep center, fit within bounds).
  */
 export function regionsForLayout(
   layout: VerticalLayout,
@@ -185,7 +335,13 @@ export function regionsForLayout(
 ): Regions {
   const next: Regions = { ...existing };
   for (const key of REQUIRED_REGIONS[layout]) {
-    if (!next[key]) next[key] = { ...defaultRegions(layout)[key]! };
+    const current = next[key];
+    const aspect = regionAspect(layout, key);
+    if (!current) {
+      next[key] = { ...defaultRegions(layout)[key]! };
+    } else if (aspect !== null && !matchesAspect(current, aspect)) {
+      next[key] = snapRegionToAspect(current, aspect);
+    }
   }
   return next;
 }

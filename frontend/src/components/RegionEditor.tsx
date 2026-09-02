@@ -7,6 +7,7 @@ import { frameUrl } from "@/lib/api";
 import {
   REQUIRED_REGIONS,
   moveRegion,
+  regionAspect,
   resizeRegion,
   type Region,
   type RegionKey,
@@ -89,6 +90,7 @@ export function RegionEditor({ videoId, time, layout, regions, onRegionChange }:
                 key={key}
                 label={REGION_LABELS[key]}
                 region={regions[key]}
+                aspect={regionAspect(layout, key)}
                 dimOutside={dimOutside}
                 frameRef={frameRef}
                 onChange={(r) => onRegionChange(key, r)}
@@ -99,6 +101,8 @@ export function RegionEditor({ videoId, time, layout, regions, onRegionChange }:
       <p className="text-xs text-muted-foreground">
         Drag a box to reposition it; drag a corner to resize. With a box
         focused, arrow keys move it and Shift+arrows resize it.
+        {keys.some((key) => regionAspect(layout, key) !== null) &&
+          " Boxes keep their output shape while resizing."}
       </p>
     </div>
   );
@@ -114,12 +118,21 @@ const CORNERS: readonly { corner: ResizeCorner; className: string }[] = [
 interface RegionBoxProps {
   label: string;
   region: Region;
+  /** Locked normalized w/h from regionAspect, or null for free resizing. */
+  aspect: number | null;
   dimOutside: boolean;
   frameRef: React.RefObject<HTMLDivElement | null>;
   onChange: (region: Region) => void;
 }
 
-function RegionBox({ label, region, dimOutside, frameRef, onChange }: RegionBoxProps) {
+function RegionBox({
+  label,
+  region,
+  aspect,
+  dimOutside,
+  frameRef,
+  onChange,
+}: RegionBoxProps) {
   // Pointer gestures apply normalized deltas to the region captured at
   // pointer-down; the pure helpers do all clamping.
   const dragRef = useRef<{
@@ -151,7 +164,7 @@ function RegionBox({ label, region, dimOutside, frameRef, onChange }: RegionBoxP
     const dy = (e.clientY - drag.startY) / rect.height;
     onChange(
       drag.corner
-        ? resizeRegion(drag.origin, drag.corner, dx, dy)
+        ? resizeRegion(drag.origin, drag.corner, dx, dy, aspect)
         : moveRegion(drag.origin, dx, dy),
     );
   };
@@ -170,7 +183,9 @@ function RegionBox({ label, region, dimOutside, frameRef, onChange }: RegionBoxP
     else return;
     e.preventDefault();
     onChange(
-      e.shiftKey ? resizeRegion(region, "se", dx, dy) : moveRegion(region, dx, dy),
+      e.shiftKey
+        ? resizeRegion(region, "se", dx, dy, aspect)
+        : moveRegion(region, dx, dy),
     );
   };
 
@@ -178,7 +193,9 @@ function RegionBox({ label, region, dimOutside, frameRef, onChange }: RegionBoxP
     <div
       role="button"
       tabIndex={0}
-      aria-label={`${label} region — arrow keys move, Shift plus arrow keys resize`}
+      aria-label={`${label} region — arrow keys move, Shift plus arrow keys resize${
+        aspect !== null ? "; aspect ratio locked to match the output slot" : ""
+      }`}
       onPointerDown={(e) => beginGesture(e, null)}
       onPointerMove={onPointerMove}
       onPointerUp={endGesture}

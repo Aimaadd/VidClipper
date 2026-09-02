@@ -3,6 +3,7 @@
 import { Radio } from "@base-ui/react/radio";
 import { RadioGroup } from "@base-ui/react/radio-group";
 
+import { LayoutPreview } from "@/components/LayoutPreview";
 import { RegionEditor } from "@/components/RegionEditor";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -116,15 +117,30 @@ export function OutputSettings({ videoId, startSeconds, value, onChange }: Props
             )}
           </div>
 
-          <RegionEditor
-            videoId={videoId}
-            time={startSeconds}
-            layout={value.layout}
-            regions={value.regions}
-            onRegionChange={(key, region) =>
-              onChange({ ...value, regions: { ...value.regions, [key]: region } })
-            }
-          />
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
+            <div className="min-w-0 flex-1">
+              <RegionEditor
+                videoId={videoId}
+                time={startSeconds}
+                layout={value.layout}
+                regions={value.regions}
+                onRegionChange={(key, region) =>
+                  onChange({
+                    ...value,
+                    regions: { ...value.regions, [key]: region },
+                  })
+                }
+              />
+            </div>
+            <LayoutPreview
+              videoId={videoId}
+              time={startSeconds}
+              layout={value.layout}
+              regions={value.regions}
+              captionsEnabled={value.captionsEnabled}
+              captionPreset={value.captionPreset}
+            />
+          </div>
 
           <div aria-live="polite">
             {missing.length > 0 && (

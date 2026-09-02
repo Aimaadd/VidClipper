@@ -62,4 +62,26 @@ describe("OutputSettings", () => {
     fireEvent.keyDown(camera, { key: "ArrowRight" });
     expect(camera.style.left).not.toBe(before);
   });
+
+  it("shows the still-frame layout preview only in vertical mode", () => {
+    render(<Harness />);
+    expect(screen.queryByRole("img", { name: /layout/i })).toBeNull();
+
+    fireEvent.click(screen.getByRole("radio", { name: "Vertical (9:16)" }));
+    expect(screen.getByRole("img", { name: /layout/i })).toBeDefined();
+    expect(screen.getByText(/still frame/)).toBeDefined();
+  });
+
+  it("announces the aspect lock on locked region boxes", () => {
+    render(<Harness initial={{ mode: "vertical", layout: "pip" }} />);
+    expect(
+      screen.getByRole("button", { name: /Screen region.*aspect ratio locked/ }),
+    ).toBeDefined();
+    // pip camera stays free.
+    expect(
+      screen.getByRole("button", { name: /Camera region/ }).getAttribute(
+        "aria-label",
+      ),
+    ).not.toMatch(/locked/);
+  });
 });
