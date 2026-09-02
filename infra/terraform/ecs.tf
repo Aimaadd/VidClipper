@@ -96,9 +96,13 @@ resource "aws_iam_role_policy" "execution_secrets" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
-      Effect   = "Allow"
-      Action   = ["secretsmanager:GetSecretValue"]
-      Resource = [aws_secretsmanager_secret.database_url.arn]
+      Effect = "Allow"
+      Action = ["secretsmanager:GetSecretValue"]
+      Resource = [
+        aws_secretsmanager_secret.database_url.arn,
+        aws_secretsmanager_secret.clerk_secret_key.arn,
+        aws_secretsmanager_secret.instagram_app_secret.arn,
+      ]
     }]
   })
 }
@@ -326,7 +330,24 @@ locals {
 
   backend_secrets = [
     { name = "DATABASE_URL", valueFrom = aws_secretsmanager_secret.database_url.arn },
+    # Both tasks call the Clerk Backend API: the api to read users' connected
+    # accounts, the worker to fetch fresh per-provider OAuth tokens when
+    # publishing clips. Value is set out-of-band (see secrets.tf).
+    { name = "CLERK_SECRET_KEY", valueFrom = aws_secretsmanager_secret.clerk_secret_key.arn },
   ]
+
+  # Instagram Business Login connect flow lives entirely in the api (the
+  # worker never talks to Meta), so its config is layered on top of the
+  # shared backend env/secrets for the api task only.
+  api_env = concat(local.backend_env, [
+    { name = "INSTAGRAM_APP_ID", value = var.instagram_app_id },
+    { name = "INSTAGRAM_REDIRECT_URI", value = "${local.public_base_url}/api/connect/instagram/callback" },
+    { name = "FRONTEND_BASE_URL", value = local.public_base_url },
+  ])
+
+  api_secrets = concat(local.backend_secrets, [
+    { name = "INSTAGRAM_APP_SECRET", valueFrom = aws_secretsmanager_secret.instagram_app_secret.arn },
+  ])
 
   log_config = {
     logDriver = "awslogs"
@@ -378,8 +399,8 @@ resource "aws_ecs_task_definition" "api" {
       image            = "${aws_ecr_repository.backend.repository_url}:${var.api_image_tag}"
       essential        = true
       portMappings     = [{ containerPort = 8000, protocol = "tcp" }]
-      environment      = local.backend_env
-      secrets          = local.backend_secrets
+      environment      = local.api_env
+      secrets          = local.api_secrets
       logConfiguration = local.log_config
     },
     local.pot_provider_container,

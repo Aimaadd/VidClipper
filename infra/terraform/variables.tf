@@ -106,6 +106,16 @@ variable "clerk_issuer" {
   default     = ""
 }
 
+# Public identifier only — safe as plain env. The matching app SECRET is
+# never a Terraform variable: it lives in Secrets Manager
+# ("<name>/instagram-app-secret", see secrets.tf) and is set out-of-band.
+# Empty leaves the Instagram connect flow disabled (docs/SSO-SETUP.md).
+variable "instagram_app_id" {
+  description = "Meta app ID for the Instagram Business Login connect flow (empty disables it)"
+  type        = string
+  default     = ""
+}
+
 variable "cors_origins" {
   description = "Comma-separated allowed origins for the API. Leave empty to default to the public base URL (https://<domain_name> when a certificate is configured, otherwise the ALB's HTTP URL)."
   type        = string
