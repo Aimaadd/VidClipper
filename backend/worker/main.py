@@ -4,6 +4,7 @@ import enum
 import json
 import logging
 import tempfile
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -40,12 +41,79 @@ STALE_QUEUED_SECONDS = 10 * 60
 # message) — fail them so the frontend stops polling.
 STALE_PROCESSING_SECONDS = 30 * 60
 
+# P1-9 visibility heartbeat: worst-case jobs (600s extraction + fallback
+# re-encode + upload) can exceed the queue's 900s visibility timeout, which
+# would hand the same message to a second worker mid-job. While a job runs,
+# re-extend visibility to the full window every HEARTBEAT_INTERVAL_SECONDS.
+# Requires the worker IAM role to allow sqs:ChangeMessageVisibility.
+VISIBILITY_TIMEOUT_SECONDS = 900
+HEARTBEAT_INTERVAL_SECONDS = 300
+
+# P1-4: an SQS outage must not crash-loop the worker; back off exponentially
+# between failed receive calls.
+RECEIVE_BACKOFF_INITIAL_SECONDS = 1.0
+RECEIVE_BACKOFF_MAX_SECONDS = 60.0
+
+# Stable grep-able prefix for the one-line-per-job structured summary (P1-8).
+JOB_SUMMARY_PREFIX = "JOB_SUMMARY "
+
 
 class MessageOutcome(enum.Enum):
     """What run_forever should do with the SQS message after process_job."""
 
     DELETE = "delete"
     RETAIN = "retain"
+
+
+class VisibilityHeartbeat:
+    """Extends an in-flight message's visibility while its job runs (P1-9).
+
+    A daemon thread calls ChangeMessageVisibility every ``interval_seconds``
+    until stop() is called. Any error (message already deleted, visibility
+    expired, transient SQS failure) stops the heartbeat quietly — the message
+    then just falls back to normal visibility-timeout semantics.
+    """
+
+    def __init__(
+        self,
+        sqs,
+        queue_url: str,
+        receipt_handle: str,
+        interval_seconds: float = HEARTBEAT_INTERVAL_SECONDS,
+        visibility_timeout: int = VISIBILITY_TIMEOUT_SECONDS,
+    ):
+        self._sqs = sqs
+        self._queue_url = queue_url
+        self._receipt_handle = receipt_handle
+        self._interval = interval_seconds
+        self._visibility_timeout = visibility_timeout
+        self._stop_event = threading.Event()
+        self._thread = threading.Thread(
+            target=self._run, name="visibility-heartbeat", daemon=True
+        )
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        self._thread.join(timeout=5)
+
+    def _run(self) -> None:
+        while not self._stop_event.wait(self._interval):
+            try:
+                self._sqs.change_message_visibility(
+                    QueueUrl=self._queue_url,
+                    ReceiptHandle=self._receipt_handle,
+                    VisibilityTimeout=self._visibility_timeout,
+                )
+            except Exception:
+                logger.warning(
+                    "Visibility heartbeat failed (message may already be deleted); stopping",
+                    exc_info=True,
+                )
+                return
+            logger.debug("Extended message visibility by %ss", self._visibility_timeout)
 
 
 def _age_seconds(dt: datetime) -> float:
@@ -88,29 +156,68 @@ def process_job(clip_job_id: str, receive_count: int = 1) -> MessageOutcome:
         clip.error = None
         db.commit()
         source_url = clip.video.source_url
+        platform = clip.video.platform.value
         start, end = clip.start_seconds, clip.end_seconds
 
+    # One structured line per processed job (P1-8), grep-able via the stable
+    # JOB_SUMMARY prefix. Emitted for every outcome of an actual processing
+    # attempt (completed / retry / failed / crashed) — idempotency skips above
+    # are not attempts and log their own lines.
+    summary: dict = {
+        "clip_job_id": clip_job_id,
+        "platform": platform,
+        "requested_duration": round(end - start, 3),
+        "path": None,
+        "download_seconds": None,
+        "process_seconds": None,
+        "total_seconds": None,
+        "output_bytes": None,
+        "receive_count": receive_count,
+        "outcome": None,
+        "error_class": None,
+    }
+    job_started = time.monotonic()
     try:
-        with tempfile.TemporaryDirectory(prefix="vidclipper-") as tmp:
-            output = extract_clip(source_url, start, end, Path(tmp))
-            s3_key = f"clips/{clip_job_id}.mp4"
-            s3_client().upload_file(
-                str(output),
-                settings.s3_bucket,
-                s3_key,
-                ExtraArgs={"ContentType": "video/mp4"},
-            )
-    except ClipExtractionError as exc:
-        return _handle_extraction_failure(clip_job_id, exc, receive_count)
+        try:
+            with tempfile.TemporaryDirectory(prefix="vidclipper-") as tmp:
+                result = extract_clip(source_url, start, end, Path(tmp))
+                summary["path"] = result.mode
+                summary["download_seconds"] = round(result.download_seconds, 3)
+                summary["process_seconds"] = round(result.process_seconds, 3)
+                summary["output_bytes"] = result.output_bytes
+                s3_key = f"clips/{clip_job_id}.mp4"
+                s3_client().upload_file(
+                    str(result.output),
+                    settings.s3_bucket,
+                    s3_key,
+                    ExtraArgs={"ContentType": "video/mp4"},
+                )
+        except ClipExtractionError as exc:
+            summary["error_class"] = type(exc).__name__
+            outcome = _handle_extraction_failure(clip_job_id, exc, receive_count)
+            summary["outcome"] = "retry" if outcome is MessageOutcome.RETAIN else "failed"
+            return outcome
+        except Exception as exc:
+            # Unexpected (S3, DB, bug): recorded in the summary, then
+            # propagated so run_forever leaves the message for redrive/DLQ.
+            summary["error_class"] = type(exc).__name__
+            summary["outcome"] = "crashed"
+            raise
 
-    with SessionLocal() as db:
-        clip = db.get(ClipJob, clip_job_id)
-        if clip is not None:
-            clip.status = ClipStatus.completed
-            clip.s3_key = s3_key
-            db.commit()
-    logger.info("Clip job %s completed -> s3://%s/%s", clip_job_id, settings.s3_bucket, s3_key)
-    return MessageOutcome.DELETE
+        with SessionLocal() as db:
+            clip = db.get(ClipJob, clip_job_id)
+            if clip is not None:
+                clip.status = ClipStatus.completed
+                clip.s3_key = s3_key
+                db.commit()
+        summary["outcome"] = "completed"
+        logger.info(
+            "Clip job %s completed -> s3://%s/%s", clip_job_id, settings.s3_bucket, s3_key
+        )
+        return MessageOutcome.DELETE
+    finally:
+        summary["total_seconds"] = round(time.monotonic() - job_started, 3)
+        logger.info("%s%s", JOB_SUMMARY_PREFIX, json.dumps(summary))
 
 
 def _handle_extraction_failure(
@@ -193,15 +300,31 @@ def run_forever() -> None:
     sqs = sqs_client()
     logger.info("Worker started, polling %s", settings.sqs_queue_url)
     last_sweep: float | None = None
+    receive_backoff = RECEIVE_BACKOFF_INITIAL_SECONDS
     while True:
         last_sweep = _maybe_sweep(last_sweep)
-        resp = sqs.receive_message(
-            QueueUrl=settings.sqs_queue_url,
-            MaxNumberOfMessages=1,
-            WaitTimeSeconds=WAIT_TIME_SECONDS,
-            AttributeNames=["ApproximateReceiveCount"],
-        )
+        try:
+            resp = sqs.receive_message(
+                QueueUrl=settings.sqs_queue_url,
+                MaxNumberOfMessages=1,
+                WaitTimeSeconds=WAIT_TIME_SECONDS,
+                AttributeNames=["ApproximateReceiveCount"],
+            )
+        except Exception:
+            # SQS outage / credential hiccup: back off instead of crash-looping.
+            logger.exception("SQS receive failed; retrying in %.0fs", receive_backoff)
+            time.sleep(receive_backoff)
+            receive_backoff = min(receive_backoff * 2, RECEIVE_BACKOFF_MAX_SECONDS)
+            continue
+        receive_backoff = RECEIVE_BACKOFF_INITIAL_SECONDS
         for message in resp.get("Messages", []):
+            heartbeat = VisibilityHeartbeat(
+                sqs,
+                settings.sqs_queue_url,
+                message["ReceiptHandle"],
+                interval_seconds=HEARTBEAT_INTERVAL_SECONDS,
+            )
+            heartbeat.start()
             try:
                 body = json.loads(message["Body"])
                 receive_count = int(
@@ -211,6 +334,8 @@ def run_forever() -> None:
             except Exception:
                 logger.exception("Unexpected error processing message; leaving for retry/DLQ")
                 continue
+            finally:
+                heartbeat.stop()
             if outcome is MessageOutcome.DELETE:
                 sqs.delete_message(
                     QueueUrl=settings.sqs_queue_url,

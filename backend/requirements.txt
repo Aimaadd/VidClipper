@@ -6,7 +6,12 @@ SQLAlchemy>=2.0
 alembic>=1.13
 psycopg[binary]>=3.2
 boto3>=1.35
-yt-dlp>=2025.1.1
+# Pinned exactly (P1-1): extractor breakage is the #1 operational risk, so
+# version bumps must go through deliberate PRs gated by the canary matrix,
+# never happen implicitly on image rebuild.
+yt-dlp==2026.8.19
+# TLS impersonation backend used by yt-dlp for Kick/Cloudflare (P1-1).
+curl_cffi>=0.10
 PyJWT[crypto]>=2.9
 httpx>=0.27
 python-multipart>=0.0.9
