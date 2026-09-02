@@ -9,27 +9,20 @@ from app.auth import get_current_user, get_current_user_optional
 from app.config import get_settings
 from app.db import get_db
 from app.models import ClipJob, ClipStatus, User, Video, utcnow
-from app.ratelimit import SlidingWindowLimiter, client_ip, rate_limited
+from app.ratelimit import SlidingWindowLimiter, rate_limited
 from app.schemas import ClipCreateRequest, ClipOut
 
 router = APIRouter(prefix="/api/clips", tags=["clips"])
 
-# One hourly window for clip creation; keys distinguish authed users from
-# anonymous IPs. Per-process state — see app/ratelimit.py.
+# One hourly per-user window for clip creation. Per-process state — see
+# app/ratelimit.py. Clip creation requires sign-in, so there is no anonymous
+# (per-IP) path.
 _clip_limiter = SlidingWindowLimiter(window_seconds=3600)
 
 
-def _clip_create_rate_limit(
-    request: Request, user: User | None = Depends(get_current_user_optional)
-) -> None:
-    settings = get_settings()
-    if user is not None:
-        key = f"clips:user:{user.id}"
-        limit = settings.rate_limit_authed_clips_per_hour
-    else:
-        key = f"clips:ip:{client_ip(request)}"
-        limit = settings.rate_limit_anon_clips_per_hour
-    retry_after = _clip_limiter.check(key, limit)
+def _clip_create_rate_limit(user: User = Depends(get_current_user)) -> None:
+    limit = get_settings().rate_limit_authed_clips_per_hour
+    retry_after = _clip_limiter.check(f"clips:user:{user.id}", limit)
     if retry_after is not None:
         raise rate_limited(retry_after)
 
@@ -70,30 +63,29 @@ def _to_out(clip: ClipJob) -> ClipOut:
 def create_clip(
     body: ClipCreateRequest,
     db: Session = Depends(get_db),
-    user: User | None = Depends(get_current_user_optional),
+    user: User = Depends(get_current_user),
 ) -> ClipOut:
     settings = get_settings()
 
-    # Concurrent-jobs cap for authenticated users. Anonymous jobs have no
-    # stable identity, so the per-IP hourly limiter above is their only cap.
-    if user is not None:
-        active = db.scalar(
-            select(func.count())
-            .select_from(ClipJob)
-            .where(
-                ClipJob.user_id == user.id,
-                ClipJob.status.in_([ClipStatus.queued, ClipStatus.processing]),
-            )
+    # Clip creation requires sign-in (get_current_user 401s otherwise). Cap
+    # each user's concurrent jobs.
+    active = db.scalar(
+        select(func.count())
+        .select_from(ClipJob)
+        .where(
+            ClipJob.user_id == user.id,
+            ClipJob.status.in_([ClipStatus.queued, ClipStatus.processing]),
         )
-        if active >= settings.max_active_clip_jobs_per_user:
-            raise HTTPException(
-                status_code=429,
-                detail=(
-                    f"You already have {active} clips in progress; "
-                    "wait for one to finish"
-                ),
-                headers={"Retry-After": "30"},
-            )
+    )
+    if active >= settings.max_active_clip_jobs_per_user:
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                f"You already have {active} clips in progress; "
+                "wait for one to finish"
+            ),
+            headers={"Retry-After": "30"},
+        )
 
     video = db.get(Video, body.video_id)
     if video is None:
@@ -117,7 +109,7 @@ def create_clip(
     # render_spec jobs belongs right here, next to the concurrency cap.
     clip = ClipJob(
         video_id=video.id,
-        user_id=user.id if user else None,
+        user_id=user.id,
         start_seconds=body.start_seconds,
         end_seconds=body.end_seconds,
         render_spec=body.render_spec.model_dump(mode="json") if body.render_spec else None,

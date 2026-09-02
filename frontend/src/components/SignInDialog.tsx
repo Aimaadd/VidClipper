@@ -23,9 +23,13 @@ type Mode = "signin" | "signup";
 export function SignInDialog({
   triggerLabel = "Sign In",
   description = "Sign in to create clips, keep your history and publish to your platforms.",
+  triggerVariant = "outline",
+  triggerClassName,
 }: {
   triggerLabel?: string;
   description?: string;
+  triggerVariant?: "default" | "outline";
+  triggerClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<Mode>("signin");
@@ -75,7 +79,7 @@ export function SignInDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogTrigger render={<Button variant="outline" />}>
+      <DialogTrigger render={<Button variant={triggerVariant} className={triggerClassName} />}>
         {triggerLabel}
       </DialogTrigger>
       <DialogContent className="max-w-sm">

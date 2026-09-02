@@ -3,7 +3,9 @@
 import pytest
 from sqlalchemy import select
 
-from app.models import ClipJob, Video
+from app.auth import get_current_user_optional
+from app.main import app
+from app.models import ClipJob, User, Video
 from app.ratelimit import reset_all_limiters
 
 CLIPS_URL = "/api/clips"
@@ -14,6 +16,17 @@ def _fresh_rate_limits():
     reset_all_limiters()
     yield
     reset_all_limiters()
+
+
+@pytest.fixture(autouse=True)
+def authed(db_session):
+    # Clip creation requires sign-in; authenticate every request in this module.
+    user = User(auth_user_id="render_req_user", email="render@example.com")
+    db_session.add(user)
+    db_session.commit()
+    app.dependency_overrides[get_current_user_optional] = lambda: user
+    yield user
+    app.dependency_overrides.pop(get_current_user_optional, None)
 
 
 @pytest.fixture()

@@ -6,6 +6,7 @@ import { useCallback, useRef, useState } from "react";
 import { IndeterminateProgress } from "@/components/IndeterminateProgress";
 import { OutputSettings } from "@/components/OutputSettings";
 import { ShareDialog } from "@/components/ShareDialog";
+import { SignInDialog } from "@/components/SignInDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -50,7 +51,7 @@ export function ClipEditor({ video }: Props) {
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [output, setOutput] = useState<OutputState>(defaultOutputState);
-  const { getToken } = useAuthToken();
+  const { getToken, isSignedIn } = useAuthToken();
   // Owned clips are only readable by their owner: every poll must carry the
   // auth token, or signed-in users' status checks 404 forever.
   const pollWithToken = useCallback(
@@ -237,17 +238,26 @@ export function ClipEditor({ video }: Props) {
           </div>
 
           <div className="flex flex-col gap-2 border-t pt-5">
-            <Button
-              onClick={submit}
-              disabled={
-                creating ||
-                clipLength <= 0 ||
-                clipLength > MAX_CLIP_SECONDS ||
-                !isOutputReady(output)
-              }
-            >
-              {creating ? "Submitting…" : `Create ${formatTime(clipLength)} Clip`}
-            </Button>
+            {isSignedIn ? (
+              <Button
+                onClick={submit}
+                disabled={
+                  creating ||
+                  clipLength <= 0 ||
+                  clipLength > MAX_CLIP_SECONDS ||
+                  !isOutputReady(output)
+                }
+              >
+                {creating ? "Submitting…" : `Create ${formatTime(clipLength)} Clip`}
+              </Button>
+            ) : (
+              <SignInDialog
+                triggerVariant="default"
+                triggerClassName="w-full"
+                triggerLabel={`Sign In to Create ${formatTime(clipLength)} Clip`}
+                description="Create an account or sign in to render and publish your clip."
+              />
+            )}
             <p className="text-center text-xs text-muted-foreground">
               {output.mode === "vertical"
                 ? "Vertical clips are re-encoded to 1080×1920 and take a little longer to process."

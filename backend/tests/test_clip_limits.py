@@ -64,25 +64,17 @@ def _add_jobs(db_session, user: User, video: Video, statuses: list[ClipStatus]) 
     db_session.commit()
 
 
-class TestAnonymousHourlyLimit:
-    def test_eleventh_anonymous_clip_from_same_ip_is_429(self, client, video, fake_sqs):
-        headers = {"X-Forwarded-For": "203.0.113.5"}
-        for _ in range(10):
-            resp = client.post(CLIPS_URL, json=_clip_body(video), headers=headers)
-            assert resp.status_code == 201
-        resp = client.post(CLIPS_URL, json=_clip_body(video), headers=headers)
-        assert resp.status_code == 429
-        assert int(resp.headers["Retry-After"]) >= 1
+class TestAuthRequired:
+    def test_anonymous_clip_creation_is_401(self, client, video, fake_sqs):
+        # Clip creation requires sign-in; no bearer token -> 401, no job.
+        resp = client.post(CLIPS_URL, json=_clip_body(video))
+        assert resp.status_code == 401
+        assert fake_sqs.sent == []
 
-    def test_other_ip_unaffected(self, client, video, fake_sqs):
-        for _ in range(10):
-            client.post(
-                CLIPS_URL, json=_clip_body(video), headers={"X-Forwarded-For": "203.0.113.5"}
-            )
-        resp = client.post(
-            CLIPS_URL, json=_clip_body(video), headers={"X-Forwarded-For": "198.51.100.7"}
-        )
+    def test_signed_in_clip_creation_succeeds(self, client, video, authed, fake_sqs):
+        resp = client.post(CLIPS_URL, json=_clip_body(video))
         assert resp.status_code == 201
+        assert len(fake_sqs.sent) == 1
 
 
 class TestConcurrentJobsCap:
@@ -120,7 +112,7 @@ class TestConcurrentJobsCap:
 
 
 class TestNonFiniteInputs:
-    def test_infinite_bounds_rejected(self, client, video, fake_sqs):
+    def test_infinite_bounds_rejected(self, client, video, authed, fake_sqs):
         # inf - inf = NaN, which fails OPEN through the duration comparisons;
         # pydantic must reject non-finite floats outright (allow_inf_nan=False).
         # Sent as a raw body: Python's json parser accepts the non-standard
