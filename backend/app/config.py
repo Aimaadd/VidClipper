@@ -28,6 +28,11 @@ class Settings(BaseSettings):
     max_clip_seconds: int = 300
     max_source_duration_seconds: int = 6 * 60 * 60
 
+    # Mirrors the S3 lifecycle rule (infra/terraform clip_retention_days).
+    # Completed clips older than this are reported as expired instead of
+    # serving a CDN URL that S3 has already deleted.
+    clip_retention_days: int = 30
+
     # Rate limiting / abuse controls (per-process; see app/ratelimit.py)
     rate_limit_resolve_per_minute: int = 10  # per IP
     rate_limit_anon_clips_per_hour: int = 10  # per IP

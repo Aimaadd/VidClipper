@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
@@ -6,7 +8,7 @@ from app.aws import clip_public_url, enqueue_clip_job
 from app.auth import get_current_user, get_current_user_optional
 from app.config import get_settings
 from app.db import get_db
-from app.models import ClipJob, ClipStatus, User, Video
+from app.models import ClipJob, ClipStatus, User, Video, utcnow
 from app.ratelimit import SlidingWindowLimiter, client_ip, rate_limited
 from app.schemas import ClipCreateRequest, ClipOut
 
@@ -32,9 +34,27 @@ def _clip_create_rate_limit(
         raise rate_limited(retry_after)
 
 
+def _as_utc(value: datetime) -> datetime:
+    # SQLite (tests) returns naive datetimes; treat them as UTC.
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
+def _is_expired(clip: ClipJob) -> bool:
+    """The S3 lifecycle rule deletes objects after clip_retention_days; the DB
+    is never told, so expiry is derived from the completion timestamp."""
+    if clip.status != ClipStatus.completed:
+        return False
+    retention = timedelta(days=get_settings().clip_retention_days)
+    return utcnow() - _as_utc(clip.updated_at) > retention
+
+
 def _to_out(clip: ClipJob) -> ClipOut:
     out = ClipOut.model_validate(clip)
-    out.clip_url = clip_public_url(clip.s3_key)
+    if _is_expired(clip):
+        out.expired = True
+        out.clip_url = None
+    else:
+        out.clip_url = clip_public_url(clip.s3_key)
     return out
 
 
@@ -122,14 +142,28 @@ def get_shared_clip(slug: str, db: Session = Depends(get_db)) -> ClipOut:
     )
     if clip is None:
         raise HTTPException(status_code=404, detail="Clip not found")
-    return _to_out(clip)
+    out = _to_out(clip)
+    # Failure detail (even sanitized) is for the creator; the public share
+    # audience only learns that the clip does not exist in a usable form.
+    if out.error is not None:
+        out.error = "This clip could not be created"
+    return out
 
 
 @router.get("/{clip_id}", response_model=ClipOut)
-def get_clip(clip_id: str, db: Session = Depends(get_db)) -> ClipOut:
+def get_clip(
+    clip_id: str,
+    db: Session = Depends(get_db),
+    user: User | None = Depends(get_current_user_optional),
+) -> ClipOut:
     clip = db.scalar(
         select(ClipJob).options(joinedload(ClipJob.video)).where(ClipJob.id == clip_id)
     )
     if clip is None:
+        raise HTTPException(status_code=404, detail="Clip not found")
+    # Owned clips are visible only to their owner; 404 (not 403) so outsiders
+    # cannot confirm a clip id exists. Anonymous clips stay pollable by UUID —
+    # their creator has no credentials to present.
+    if clip.user_id is not None and (user is None or user.id != clip.user_id):
         raise HTTPException(status_code=404, detail="Clip not found")
     return _to_out(clip)

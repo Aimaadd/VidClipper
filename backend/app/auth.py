@@ -10,6 +10,7 @@ from functools import lru_cache
 import jwt
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -43,19 +44,35 @@ def _verify_token(token: str) -> dict:
         raise HTTPException(status_code=401, detail="Invalid token") from exc
 
     if settings.clerk_authorized_parties:
+        # A missing azp is as suspect as a wrong one: tokens minted for other
+        # applications on the same Clerk instance must not be accepted here.
         allowed = {p.strip() for p in settings.clerk_authorized_parties.split(",")}
-        if claims.get("azp") and claims["azp"] not in allowed:
+        if claims.get("azp") not in allowed:
             raise HTTPException(status_code=401, detail="Invalid token origin")
+
+    if not claims.get("sub"):
+        raise HTTPException(status_code=401, detail="Invalid token")
     return claims
 
 
 def _get_or_create_user(db: Session, claims: dict) -> User:
     clerk_id = claims["sub"]
     user = db.scalar(select(User).where(User.clerk_user_id == clerk_id))
-    if user is None:
-        user = User(clerk_user_id=clerk_id, email=claims.get("email"))
-        db.add(user)
+    if user is not None:
+        return user
+
+    # Concurrent first requests race on the unique clerk_user_id constraint;
+    # the loser rolls back and adopts the winner's row (works on SQLite and
+    # Postgres alike, unlike dialect-specific ON CONFLICT).
+    user = User(clerk_user_id=clerk_id, email=claims.get("email"))
+    db.add(user)
+    try:
         db.commit()
+    except IntegrityError:
+        db.rollback()
+        user = db.scalar(select(User).where(User.clerk_user_id == clerk_id))
+        if user is None:
+            raise
     return user
 
 

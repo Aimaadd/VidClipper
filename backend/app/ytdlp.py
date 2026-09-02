@@ -6,12 +6,16 @@ search, clip and live-page URLs are rejected before yt-dlp ever runs, since
 """
 
 import json
+import logging
 import re
 import subprocess
 import threading
 
 from app.config import get_settings
+from app.errors import sanitize_ytdlp_error
 from app.models import Platform
+
+logger = logging.getLogger(__name__)
 
 # Single-video URL shapes. Each pattern captures the video id, which doubles
 # as a cheap cache key hint (Video.source_id) before spawning yt-dlp.
@@ -127,8 +131,15 @@ def fetch_metadata(url: str, timeout: int | None = None) -> dict:
     finally:
         semaphore.release()
     if proc.returncode != 0:
-        detail = (proc.stderr or "").strip().splitlines()
-        raise MetadataError(detail[-1] if detail else "Could not fetch video metadata")
+        stderr = (proc.stderr or "").strip()
+        # Raw stderr is reconnaissance-grade detail (extractor names, IPs,
+        # internal paths); it goes to logs only, never into the HTTP response.
+        logger.warning(
+            "yt-dlp metadata fetch failed for %s:\n%s",
+            url,
+            "\n".join(stderr.splitlines()[-5:]),
+        )
+        raise MetadataError(sanitize_ytdlp_error(stderr))
     try:
         return json.loads(proc.stdout)
     except json.JSONDecodeError as exc:
