@@ -107,8 +107,9 @@ def _metadata_semaphore() -> threading.Semaphore:
 
 def fetch_metadata(url: str, timeout: int | None = None) -> dict:
     """Run `yt-dlp --dump-single-json` (metadata only, no download)."""
+    settings = get_settings()
     if timeout is None:
-        timeout = get_settings().ytdlp_metadata_timeout_seconds
+        timeout = settings.ytdlp_metadata_timeout_seconds
     cmd = [
         "yt-dlp",
         "--dump-single-json",
@@ -117,6 +118,8 @@ def fetch_metadata(url: str, timeout: int | None = None) -> dict:
         "1",
         "--skip-download",
         "--no-warnings",
+        # PO token provider / operator overrides (P0-6); empty by default.
+        *settings.ytdlp_runtime_args(),
         "--",
         url,
     ]

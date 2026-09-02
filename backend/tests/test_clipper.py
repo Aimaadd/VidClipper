@@ -1,5 +1,6 @@
 """Tests for worker/clipper.py: error classification, copy/re-encode command
-construction, ffprobe validation gate, size guardrails and process-group kill."""
+construction, ffprobe validation gate, size guardrails, process-group kill
+and environment-driven runtime args (PO tokens / operator overrides, P0-6)."""
 
 import json
 import signal
@@ -9,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.config import Settings
 from worker import clipper
 from worker.clipper import ClipExtractionError, classify_extraction_error, extract_clip
 
@@ -265,6 +267,103 @@ def test_timeout_raises_retryable_error(monkeypatch, tmp_path):
     with pytest.raises(ClipExtractionError) as exc_info:
         extract_clip(SOURCE_URL, 0.0, 10.0, tmp_path)
     assert exc_info.value.retryable is True
+
+
+# ---------------------------------------------------------------------------
+# Runtime args: PO token provider + operator escape hatch (P0-6)
+# ---------------------------------------------------------------------------
+
+POT_URL = "http://localhost:4416"
+POT_EXTRACTOR_ARG = f"youtubepot-bgutilhttp:base_url={POT_URL}"
+
+
+def override_settings(monkeypatch, **kwargs):
+    """Replace clipper's settings lookup (get_settings is lru_cached, so the
+    module-level name is swapped rather than mutating the cached instance).
+    Explicit kwargs also shield the tests from a developer's real env/.env."""
+    settings = Settings(
+        _env_file=None,
+        pot_provider_url=kwargs.pop("pot_provider_url", None),
+        ytdlp_extra_args=kwargs.pop("ytdlp_extra_args", None),
+        **kwargs,
+    )
+    monkeypatch.setattr(clipper, "get_settings", lambda: settings)
+    return settings
+
+
+def extractor_args_of(cmd):
+    return [cmd[i + 1] for i, a in enumerate(cmd) if a == "--extractor-args"]
+
+
+def test_pot_provider_url_adds_extractor_args_on_both_paths(monkeypatch, runner, tmp_path):
+    override_settings(monkeypatch, pot_provider_url=POT_URL)
+    # Copy attempt fails retryably so the re-encode fallback also runs.
+    runner.ytdlp_results = [(1, "ERROR: HTTP Error 403: Forbidden"), "ok"]
+    runner.probe_payloads = [probe_json(REQUESTED)]
+
+    extract_clip(SOURCE_URL, START, END, tmp_path)
+
+    assert len(runner.ytdlp_calls) == 2
+    for cmd in runner.ytdlp_calls:  # copy and re-encode alike
+        assert POT_EXTRACTOR_ARG in extractor_args_of(cmd)
+        assert cmd[-1] == SOURCE_URL  # URL stays the last argument
+
+
+def test_no_pot_provider_url_leaves_commands_unchanged(monkeypatch, runner, tmp_path):
+    override_settings(monkeypatch, pot_provider_url=None)
+    copy_success_probes(runner)
+
+    extract_clip(SOURCE_URL, START, END, tmp_path)
+
+    cmd = runner.ytdlp_calls[0]
+    assert "--extractor-args" not in cmd
+    assert cmd[-1] == SOURCE_URL
+
+
+def test_ytdlp_extra_args_are_shell_lexed_and_appended(monkeypatch, runner, tmp_path):
+    override_settings(
+        monkeypatch,
+        ytdlp_extra_args=(
+            '--proxy http://proxy.internal:8080 '
+            '--extractor-args "youtube:player_client=default,-tv"'
+        ),
+    )
+    copy_success_probes(runner)
+
+    extract_clip(SOURCE_URL, START, END, tmp_path)
+
+    cmd = runner.ytdlp_calls[0]
+    proxy_idx = cmd.index("--proxy")
+    assert cmd[proxy_idx + 1] == "http://proxy.internal:8080"
+    # shlex strips the quotes; the quoted value is one argv element.
+    assert "youtube:player_client=default,-tv" in extractor_args_of(cmd)
+    assert cmd[-1] == SOURCE_URL
+
+
+def test_pot_and_extra_args_combine_with_url_last(monkeypatch, runner, tmp_path):
+    override_settings(
+        monkeypatch,
+        pot_provider_url=POT_URL,
+        ytdlp_extra_args="--proxy http://proxy.internal:8080",
+    )
+    copy_success_probes(runner)
+
+    extract_clip(SOURCE_URL, START, END, tmp_path)
+
+    cmd = runner.ytdlp_calls[0]
+    assert POT_EXTRACTOR_ARG in extractor_args_of(cmd)
+    assert "--proxy" in cmd
+    assert cmd[-1] == SOURCE_URL
+
+
+def test_bot_check_stderr_is_retryable():
+    """The P0-6 failure mode itself: bot challenges must redeliver, not fail."""
+    retryable, reason = classify_extraction_error(
+        "ERROR: [youtube] abc: Sign in to confirm you're not a bot. "
+        "Use --cookies-from-browser or --cookies for the authentication."
+    )
+    assert retryable is True
+    assert "ERROR:" not in reason
 
 
 # ---------------------------------------------------------------------------

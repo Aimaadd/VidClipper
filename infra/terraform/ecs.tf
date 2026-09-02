@@ -317,6 +317,9 @@ locals {
     { name = "CLIP_CDN_BASE_URL", value = "https://${aws_cloudfront_distribution.clips.domain_name}" },
     { name = "CLERK_ISSUER", value = var.clerk_issuer },
     { name = "CORS_ORIGINS", value = local.cors_origins },
+    # bgutil PO token companion sidecar (P0-6): awsvpc network mode shares
+    # one network namespace across containers in a task, so localhost works.
+    { name = "POT_PROVIDER_URL", value = "http://localhost:4416" },
   ]
 
   backend_secrets = [
@@ -330,6 +333,23 @@ locals {
       awslogs-region        = var.aws_region
       awslogs-stream-prefix = "ecs"
     }
+  }
+
+  # YouTube PO token companion (P0-6), sidecar in both api and worker tasks.
+  # essential=false: if it crashes, yt-dlp degrades to tokenless requests
+  # (retryable bot-check failures) instead of the whole task dying. Small
+  # carve-out from the task-level cpu/memory envelope.
+  pot_provider_container = {
+    name         = "pot-provider"
+    image        = var.pot_provider_image
+    essential    = false
+    cpu          = 128
+    memory       = 256
+    portMappings = [{ containerPort = 4416, protocol = "tcp" }]
+    linuxParameters = {
+      initProcessEnabled = true
+    }
+    logConfiguration = local.log_config
   }
 }
 
@@ -350,15 +370,18 @@ resource "aws_ecs_task_definition" "api" {
     }
   }
 
-  container_definitions = jsonencode([{
-    name             = "api"
-    image            = "${aws_ecr_repository.backend.repository_url}:${var.api_image_tag}"
-    essential        = true
-    portMappings     = [{ containerPort = 8000, protocol = "tcp" }]
-    environment      = local.backend_env
-    secrets          = local.backend_secrets
-    logConfiguration = local.log_config
-  }])
+  container_definitions = jsonencode([
+    {
+      name             = "api"
+      image            = "${aws_ecr_repository.backend.repository_url}:${var.api_image_tag}"
+      essential        = true
+      portMappings     = [{ containerPort = 8000, protocol = "tcp" }]
+      environment      = local.backend_env
+      secrets          = local.backend_secrets
+      logConfiguration = local.log_config
+    },
+    local.pot_provider_container,
+  ])
 }
 
 resource "aws_ecs_task_definition" "worker" {
@@ -370,15 +393,18 @@ resource "aws_ecs_task_definition" "worker" {
   execution_role_arn       = aws_iam_role.execution.arn
   task_role_arn            = aws_iam_role.worker_task.arn
 
-  container_definitions = jsonencode([{
-    name             = "worker"
-    image            = "${aws_ecr_repository.backend.repository_url}:${var.api_image_tag}"
-    command          = ["python", "-m", "worker.main"]
-    essential        = true
-    environment      = local.backend_env
-    secrets          = local.backend_secrets
-    logConfiguration = local.log_config
-  }])
+  container_definitions = jsonencode([
+    {
+      name             = "worker"
+      image            = "${aws_ecr_repository.backend.repository_url}:${var.api_image_tag}"
+      command          = ["python", "-m", "worker.main"]
+      essential        = true
+      environment      = local.backend_env
+      secrets          = local.backend_secrets
+      logConfiguration = local.log_config
+    },
+    local.pot_provider_container,
+  ])
 }
 
 resource "aws_ecs_task_definition" "frontend" {

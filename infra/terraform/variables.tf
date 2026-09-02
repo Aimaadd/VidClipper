@@ -118,6 +118,12 @@ variable "alert_email" {
   default     = ""
 }
 
+variable "pot_provider_image" {
+  description = "bgutil PO token companion sidecar image (P0-6). Keep the tag in step with the bgutil-ytdlp-pot-provider pin in backend/requirements.txt."
+  type        = string
+  default     = "brainicism/bgutil-ytdlp-pot-provider:1.3.2"
+}
+
 variable "log_retention_days" {
   description = "CloudWatch log retention for ECS app logs"
   type        = number

@@ -33,6 +33,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from app.config import get_settings
+
 logger = logging.getLogger(__name__)
 
 # Copy path: extra seconds requested past the requested end. Input-side -ss
@@ -389,6 +391,8 @@ def _extract_copy(
         "--downloader-args", FFMPEG_INPUT_ARGS,
         "--downloader-args", FFMPEG_OUTPUT_ARGS_COPY,
         "-o", str(output_dir / "section.%(ext)s"),
+        # PO token provider / operator overrides (P0-6); empty by default.
+        *get_settings().ytdlp_runtime_args(),
         source_url,
     ]
     download_seconds = _run_ytdlp(cmd, timeout)
@@ -450,6 +454,8 @@ def _extract_reencode(
         "--downloader-args", FFMPEG_INPUT_ARGS,
         "--downloader-args", FFMPEG_OUTPUT_ARGS_REENCODE,
         "-o", str(output_dir / "clip.%(ext)s"),
+        # PO token provider / operator overrides (P0-6); empty by default.
+        *get_settings().ytdlp_runtime_args(),
         source_url,
     ]
     download_seconds = _run_ytdlp(cmd, timeout)

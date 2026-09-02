@@ -1,3 +1,4 @@
+import shlex
 from functools import lru_cache
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -47,6 +48,34 @@ class Settings(BaseSettings):
     # DB pool sizing (API process; worker configures its own engine)
     db_pool_size: int = 5
     db_max_overflow: int = 5
+
+    # YouTube PO tokens (P0-6). Base URL of the bgutil companion HTTP server
+    # the bgutil-ytdlp-pot-provider plugin fetches proof-of-origin tokens
+    # from: http://localhost:4416 in ECS (sidecar in the same task),
+    # http://pot-provider:4416 in docker-compose. Unset (local dev on
+    # residential IPs) leaves every yt-dlp invocation unchanged.
+    pot_provider_url: str | None = None
+
+    # Operational escape hatch for extractor emergencies: extra yt-dlp CLI
+    # arguments (shell-lexed, e.g. `--extractor-args
+    # "youtube:player_client=default" --proxy http://...`) appended to both
+    # the resolve and the worker extraction commands via env var, without a
+    # code redeploy. Trusted OPERATOR config (ECS task definition env), never
+    # user input.
+    ytdlp_extra_args: str | None = None
+
+    def ytdlp_runtime_args(self) -> list[str]:
+        """Environment-driven argv fragment shared by every yt-dlp invocation
+        (metadata resolve and worker extraction). Empty by default."""
+        args: list[str] = []
+        if self.pot_provider_url:
+            args += [
+                "--extractor-args",
+                f"youtubepot-bgutilhttp:base_url={self.pot_provider_url}",
+            ]
+        if self.ytdlp_extra_args:
+            args += shlex.split(self.ytdlp_extra_args)
+        return args
 
 
 @lru_cache
