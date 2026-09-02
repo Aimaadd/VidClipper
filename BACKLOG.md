@@ -69,6 +69,43 @@ layout and faster-whisper captions rendered from a real YouTube source.
 
 Tests: 265 backend + 77 frontend, all green.
 
+## Feature — multi-provider SSO + publish-to-platforms (2026-09-02)
+
+Google/Twitch/TikTok SSO + Kick custom OAuth via Clerk (multi-account linking
+through Clerk's connected-accounts UI), and a Share flow that publishes
+finished clips to YouTube Shorts, TikTok, X, and Instagram Reels.
+
+- Data: publish_jobs + platform_connections (migration 0005); PublishTarget
+  enum; Clerk-provider mapping. Clerk BAPI client (app/clerk_api.py) fetches
+  fresh per-provider OAuth tokens.
+- API (app/routes/publish.py): GET /api/connections (merged Clerk + IG state
+  with per-target can_publish scope check), POST /api/clips/{id}/publish,
+  GET /api/clips/{id}/publishes, Instagram Business Login connect/callback/
+  disconnect. Rate-limited + concurrency-capped like clip creation.
+- Worker: kind-discriminated SQS messages; process_publish_job dispatcher
+  reuses retry classification, heartbeat, and the reconciliation sweep (now
+  covers publish jobs). worker/publish/ package: youtube (resumable insert),
+  x (chunked v2 upload + tweet), tiktok (creator_info gate + FILE_UPLOAD +
+  status poll, privacy compliance), instagram (Reels container + publish).
+- Frontend: Clerk SSO surfaces automatically; Connected Accounts opens
+  Clerk UserProfile; ShareDialog with per-platform connect state, captions,
+  TikTok privacy selector, live publish-status polling, and copy-link / X
+  web-intent fallbacks.
+- Infra: CLERK_SECRET_KEY + INSTAGRAM_APP_SECRET in Secrets Manager (api +
+  worker / api), env wiring in ecs.tf and docker-compose; docs/SSO-SETUP.md
+  operator runbook (per-provider registration, scopes, review/audit gates).
+
+Tests: 376 backend + 135 frontend, all green; lint/build/terraform/compose
+clean. Live-verified: routes registered, /api/connections 401s without auth,
+worker boots with the publish dispatcher. Full publish requires Clerk +
+platform credentials (dev/sandbox tiers) per docs/SSO-SETUP.md.
+
+Follow-ups (P2/P3): owner publish controls on the public share page need a
+backend ownership signal; Instagram top-level-nav connect needs same-site
+cookies or a signed-state param on cross-origin deploys; TikTok multi-chunk
+upload for very large clips; per-plan gating of publishing ties into
+monetization.
+
 Follow-ups (P2/P3): enable the full render probe in the canary once deployed;
 verify ffmpeg has libass in any future base-image change; consider
 subject/face auto-tracking for regions; per-plan gating of vertical/caption
