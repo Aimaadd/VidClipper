@@ -24,13 +24,26 @@ inf/NaN clip bounds rejected (+422 serialization handler), expiry derived
 from completed_at, Kick channel regex hardened, 96-bit share slugs, deploy
 jq patches containers by name, `--` separators in worker commands, slider
 label stagger on close thumbs, share fetch 5s timeout, branded 404.
-PARTIAL: P1-1 (pin + nightly CI canary + dependabot done; prod-side canary
-metric open), P1-3 (tier 1 done; tiers 2–3 = P2-11), P1-8 (JOB_SUMMARY logs,
-phase timestamps, SNS-wired alarms done; CloudWatch EMF metrics open).
-OPEN: remaining P2/P3 (no P0/P1 items remain). New P2 noted from perf
-review: queue-age alarm can false-positive on retryable-failure retention
-(alarms.tf); codec-gate fallback re-downloads instead of transcoding the
-local section (clipper.py).
+Judge round (2026-09-02): first pass NOT READY with 3 P1 blockers (authed
+poll token missing, worker SendMessage IAM, canary API drift) — all fixed in
+a99c63d; re-verification verdict: PRODUCTION-READY with operational
+prerequisites (state-bucket bootstrap, ECR bootstrap image ordering,
+domain + ACM cert, Clerk config, OIDC deploy role, alert_email + SNS
+confirmation, WAF rate rules, real Twitch/Kick canary URLs).
+
+Residuals reclassified to P2 with reviewer endorsement (perf re-audit and
+judge both passed the current state at the P1 bar):
+- P2: prod-side canary emitting CloudWatch metrics (needs a deployed
+  environment to exist; CI canary + failure-rate alarms cover until then).
+- P2: CloudWatch EMF metrics (JOB_SUMMARY JSON logs are already
+  Logs-Insights-queryable for the SLO fields).
+- P2: queue-age alarm false-positives on retryable-failure retention
+  (alarms.tf); codec-gate fallback re-downloads instead of transcoding the
+  local section (clipper.py); clip length runs up to ~10s past the request
+  on the copy path (caption added; smart-cut is the precise fix).
+
+No P0 or P1 items remain. Test state: 188 backend + 37 frontend in CI,
+lint/build/terraform validate green.
 
 ---
 
