@@ -3,7 +3,7 @@ import secrets
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, Enum, Float, ForeignKey, String, Text
+from sqlalchemy import JSON, DateTime, Enum, Float, ForeignKey, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -83,6 +83,9 @@ class ClipJob(Base):
     )
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     s3_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Vertical/caption render config (app.rendering.RenderSpec as JSON).
+    # Null => original 16:9 passthrough (stream-copy path).
+    render_spec: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Phase timestamps for SLO measurement (queue wait, processing time).
     processing_started_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True

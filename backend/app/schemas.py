@@ -3,6 +3,7 @@ from datetime import datetime
 from pydantic import BaseModel, Field
 
 from app.models import ClipStatus, Platform
+from app.rendering import RenderSpec
 
 
 class ResolveRequest(BaseModel):
@@ -28,6 +29,8 @@ class ClipCreateRequest(BaseModel):
     # through the max-duration comparison guards.
     start_seconds: float = Field(ge=0, allow_inf_nan=False)
     end_seconds: float = Field(gt=0, allow_inf_nan=False)
+    # Null => original 16:9 clip; present => vertical 9:16 re-encode.
+    render_spec: RenderSpec | None = None
 
 
 class ClipOut(BaseModel):
@@ -40,6 +43,7 @@ class ClipOut(BaseModel):
     clip_url: str | None = None
     # True when the clip outlived the S3 retention window; clip_url is None.
     expired: bool = False
+    render_spec: RenderSpec | None = None
     created_at: datetime
     video: VideoOut
 
