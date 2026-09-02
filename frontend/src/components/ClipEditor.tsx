@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -11,9 +11,10 @@ import { Slider } from "@/components/ui/slider";
 import { TwitchPlayer } from "@/components/players/TwitchPlayer";
 import { YouTubePlayer } from "@/components/players/YouTubePlayer";
 import type { PlayerHandle } from "@/components/players/types";
-import { createClip, getClip, type Clip, type Video } from "@/lib/api";
+import { createClip, type Clip, type Video } from "@/lib/api";
 import { useAuthToken } from "@/lib/auth-context";
 import { formatTime, parseTime } from "@/lib/format";
+import { usePollClip } from "@/lib/use-poll-clip";
 
 const MAX_CLIP_SECONDS = 300;
 
@@ -31,10 +32,11 @@ export function ClipEditor({ video }: Props) {
   ]);
   const [startText, setStartText] = useState(formatTime(range[0]));
   const [endText, setEndText] = useState(formatTime(range[1]));
-  const [clip, setClip] = useState<Clip | null>(null);
+  const [createdClip, setCreatedClip] = useState<Clip | null>(null);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { getToken } = useAuthToken();
+  const { clip, timedOut } = usePollClip(createdClip);
 
   const [start, end] = range;
   const clipLength = end - start;
@@ -66,30 +68,17 @@ export function ClipEditor({ video }: Props) {
   const submit = async () => {
     setCreating(true);
     setError(null);
-    setClip(null);
+    setCreatedClip(null);
     try {
       const token = await getToken();
       const created = await createClip(video.id, start, end, token);
-      setClip(created);
+      setCreatedClip(created);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to create clip");
     } finally {
       setCreating(false);
     }
   };
-
-  // Poll job status until it settles.
-  useEffect(() => {
-    if (!clip || clip.status === "completed" || clip.status === "failed") return;
-    const interval = setInterval(async () => {
-      try {
-        setClip(await getClip(clip.id));
-      } catch {
-        // transient polling error; keep trying
-      }
-    }, 2000);
-    return () => clearInterval(interval);
-  }, [clip]);
 
   return (
     <div className="flex flex-col gap-6">
@@ -198,12 +187,13 @@ export function ClipEditor({ video }: Props) {
         </CardContent>
       </Card>
 
-      {clip && <ClipProgress clip={clip} />}
+      {clip && <ClipProgress clip={clip} timedOut={timedOut} />}
     </div>
   );
 }
 
-function ClipProgress({ clip }: { clip: Clip }) {
+function ClipProgress({ clip, timedOut }: { clip: Clip; timedOut: boolean }) {
+  const pending = clip.status === "queued" || clip.status === "processing";
   const [copied, setCopied] = useState(false);
   const shareUrl =
     typeof window !== "undefined"
@@ -231,12 +221,35 @@ function ClipProgress({ clip }: { clip: Clip }) {
           >
             {clip.status}
           </Badge>
-          {(clip.status === "queued" || clip.status === "processing") && (
+          {pending && !timedOut && (
             <span className="text-sm text-muted-foreground">
               Extracting your clip — this usually takes a few seconds…
             </span>
           )}
         </div>
+
+        {pending && timedOut && (
+          <>
+            <p className="text-sm text-muted-foreground">
+              This is taking longer than expected. Your clip is still being
+              processed — check back later.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" onClick={copyShareLink}>
+                <span aria-live="polite">
+                  {copied ? "Copied" : "Copy Share Link"}
+                </span>
+              </Button>
+              <Button
+                variant="ghost"
+                nativeButton={false}
+                render={<a href={`/c/${clip.share_slug}`} target="_blank" />}
+              >
+                Open Share Page
+              </Button>
+            </div>
+          </>
+        )}
 
         {clip.status === "failed" && (
           <p className="text-sm text-destructive">{clip.error ?? "Clip failed"}</p>
