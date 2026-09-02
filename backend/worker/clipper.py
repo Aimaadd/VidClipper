@@ -24,6 +24,12 @@ Re-encode path (fallback)
     --force-keyframes-at-cuts makes ffmpeg re-encode at the cut points, so
     clips start and end frame-accurately at the cost of a full transcode.
     Used when the copy path fails or produces non-MP4-native codecs.
+
+Vertical render path (render_spec present)
+    A RenderSpec always means a 1080x1920 re-encode, so stream copy is never
+    an option: the section is downloaded frame-accurately (same command as
+    the re-encode fallback), optionally transcribed for captions, then run
+    through one local ffmpeg filtergraph encode (worker/render.py).
 """
 
 import json
@@ -37,6 +43,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.config import get_settings
+from app.rendering import RenderSpec
+from worker import captions, render
 
 logger = logging.getLogger(__name__)
 
@@ -152,10 +160,14 @@ class ExtractionResult:
     """What extract_clip produced, plus the fields the job summary logs."""
 
     output: Path
-    mode: str  # "copy" | "reencode"
+    mode: str  # "copy" | "reencode" | "vertical"
     download_seconds: float
     process_seconds: float
     output_bytes: int
+    # Vertical path only: whether speech was found and captions were burned,
+    # and how long transcription took. None/False on the passthrough paths.
+    transcribed: bool = False
+    transcribe_seconds: float | None = None
 
 
 @dataclass
@@ -164,6 +176,9 @@ class _ProbeInfo:
     video_codecs: list[str]
     audio_codecs: list[str]
     size_bytes: int
+    # Dimensions of the first video stream; None when ffprobe omits them.
+    width: int | None = None
+    height: int | None = None
 
 
 def classify_extraction_error(stderr: str) -> tuple[bool, str]:
@@ -281,15 +296,17 @@ def _probe_output(path: Path) -> _ProbeInfo:
         duration = float(payload.get("format", {}).get("duration", 0.0))
     except (TypeError, ValueError):
         duration = 0.0
+    video_streams = [s for s in streams if s.get("codec_type") == "video"]
+    first_video = video_streams[0] if video_streams else {}
     return _ProbeInfo(
         duration=duration,
-        video_codecs=[
-            s.get("codec_name", "") for s in streams if s.get("codec_type") == "video"
-        ],
+        video_codecs=[s.get("codec_name", "") for s in video_streams],
         audio_codecs=[
             s.get("codec_name", "") for s in streams if s.get("codec_type") == "audio"
         ],
         size_bytes=path.stat().st_size,
+        width=first_video.get("width"),
+        height=first_video.get("height"),
     )
 
 
@@ -342,13 +359,19 @@ def extract_clip(
     end_seconds: float,
     output_dir: Path,
     timeout: int = 600,
+    render_spec: RenderSpec | None = None,
 ) -> ExtractionResult:
     """Download only [start, end] of the source video and return the result.
 
-    Tries the stream-copy path first (fast, no quality loss, start may be up
-    to one GOP early); falls back once to the precise re-encode path when the
-    copy path fails retryably or yields non-MP4-native codecs. Permanent
-    failures (video gone, oversized output) are raised immediately.
+    With no render_spec: tries the stream-copy path first (fast, no quality
+    loss, start may be up to one GOP early); falls back once to the precise
+    re-encode path when the copy path fails retryably or yields non-MP4-native
+    codecs. Permanent failures (video gone, oversized output) are raised
+    immediately.
+
+    With a render_spec: always downloads real frames (frame-accurate section,
+    never stream copy) and produces a 1080x1920 vertical render, optionally
+    with burned-in captions.
     """
     free_bytes = shutil.disk_usage(output_dir).free
     if free_bytes < MIN_FREE_DISK_BYTES:
@@ -359,6 +382,11 @@ def extract_clip(
         # Retryable: disk pressure is local to this worker; a redelivery may
         # land on a healthy one.
         raise ClipExtractionError("Worker is out of disk space", retryable=True)
+
+    if render_spec is not None:
+        return _extract_vertical(
+            source_url, start_seconds, end_seconds, output_dir, timeout, render_spec
+        )
 
     try:
         return _extract_copy(source_url, start_seconds, end_seconds, output_dir, timeout)
@@ -432,20 +460,25 @@ def _extract_copy(
     )
 
 
-def _extract_reencode(
+def _download_section_frames(
     source_url: str,
     start_seconds: float,
     end_seconds: float,
     output_dir: Path,
     timeout: int,
-) -> ExtractionResult:
-    requested = end_seconds - start_seconds
+    stem: str,
+) -> tuple[Path, float]:
+    """Frame-accurate section download (real frames, never stream copy).
+
+    Shared by the re-encode fallback and the vertical render path. Returns
+    (downloaded mp4 path, download wall seconds).
+    """
     # Frame-accurate: --force-keyframes-at-cuts re-encodes at the cut points,
     # so no padding/trim is needed.
     section = f"*{start_seconds:.3f}-{end_seconds:.3f}"
-    output = output_dir / "clip.mp4"
-    if output.exists():
-        output.unlink()  # stale artifact from a failed copy attempt
+    stale = output_dir / f"{stem}.mp4"
+    if stale.exists():
+        stale.unlink()  # stale artifact from a failed earlier attempt
     cmd = [
         "yt-dlp",
         "--no-playlist",
@@ -457,16 +490,29 @@ def _extract_reencode(
         "--remux-video", "mp4",
         "--downloader-args", FFMPEG_INPUT_ARGS,
         "--downloader-args", FFMPEG_OUTPUT_ARGS_REENCODE,
-        "-o", str(output_dir / "clip.%(ext)s"),
+        "-o", str(output_dir / f"{stem}.%(ext)s"),
         # PO token provider / operator overrides (P0-6); empty by default.
         *get_settings().ytdlp_runtime_args(),
         "--",
         source_url,
     ]
     download_seconds = _run_ytdlp(cmd, timeout)
+    return _locate_output(output_dir, stem), download_seconds
+
+
+def _extract_reencode(
+    source_url: str,
+    start_seconds: float,
+    end_seconds: float,
+    output_dir: Path,
+    timeout: int,
+) -> ExtractionResult:
+    requested = end_seconds - start_seconds
+    output, download_seconds = _download_section_frames(
+        source_url, start_seconds, end_seconds, output_dir, timeout, stem="clip"
+    )
 
     process_started = time.monotonic()
-    output = _locate_output(output_dir, "clip")
     _validate_output(
         output,
         requested,
@@ -479,6 +525,87 @@ def _extract_reencode(
         download_seconds=download_seconds,
         process_seconds=time.monotonic() - process_started,
         output_bytes=output.stat().st_size,
+    )
+
+
+def _extract_vertical(
+    source_url: str,
+    start_seconds: float,
+    end_seconds: float,
+    output_dir: Path,
+    timeout: int,
+    spec: RenderSpec,
+) -> ExtractionResult:
+    """Vertical 1080x1920 render: frame download -> captions -> one encode."""
+    requested = end_seconds - start_seconds
+    source, download_seconds = _download_section_frames(
+        source_url, start_seconds, end_seconds, output_dir, timeout, stem="source"
+    )
+
+    process_started = time.monotonic()
+    info = _validate_output(
+        source,
+        requested,
+        under_tolerance=DURATION_TOLERANCE_SECONDS,
+        over_tolerance=DURATION_TOLERANCE_SECONDS,
+    )
+    if not info.width or not info.height:
+        raise ClipExtractionError(
+            "Could not determine source dimensions", retryable=True
+        )
+
+    ass_path: Path | None = None
+    transcribed = False
+    transcribe_seconds: float | None = None
+    if spec.captions.enabled:
+        transcribe_started = time.monotonic()
+        try:
+            ass_path = captions.generate_captions(
+                source, spec.captions.preset, output_dir
+            )
+        except Exception as exc:
+            # Model load / inference failures are worker-local and transient
+            # (e.g. model download hiccup); no-speech is handled inside
+            # generate_captions and returns None instead of raising.
+            raise ClipExtractionError(
+                "Caption generation failed", retryable=True
+            ) from exc
+        transcribe_seconds = round(time.monotonic() - transcribe_started, 3)
+        transcribed = ass_path is not None
+
+    output = output_dir / "clip.mp4"
+    cmd = render.build_render_command(
+        source, output, spec, info.width, info.height, ass_path
+    )
+    logger.info(
+        "Rendering vertical clip: layout=%s captions=%s source=%dx%d",
+        spec.layout.value, spec.captions.enabled, info.width, info.height,
+    )
+    try:
+        returncode, _, stderr = _run_process(
+            cmd, timeout=render.RENDER_TIMEOUT_SECONDS
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ClipExtractionError("Vertical render timed out", retryable=True) from exc
+    if returncode != 0 or not output.exists():
+        tail = "\n".join(stderr.strip().splitlines()[-5:])
+        raise ClipExtractionError(
+            "Vertical render failed", retryable=True, stderr_tail=tail
+        )
+    _validate_output(
+        output,
+        requested,
+        under_tolerance=DURATION_TOLERANCE_SECONDS,
+        over_tolerance=DURATION_TOLERANCE_SECONDS,
+    )
+    return ExtractionResult(
+        output=output,
+        mode="vertical",
+        download_seconds=download_seconds,
+        process_seconds=time.monotonic() - process_started,
+        output_bytes=output.stat().st_size,
+        transcribed=transcribed,
+        transcribe_seconds=transcribe_seconds,
     )
 
 
