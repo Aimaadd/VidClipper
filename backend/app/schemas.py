@@ -2,7 +2,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
-from app.models import ClipStatus, Platform
+from app.models import ClipStatus, Platform, PublishTarget
 from app.rendering import RenderSpec
 
 
@@ -46,5 +46,43 @@ class ClipOut(BaseModel):
     render_spec: RenderSpec | None = None
     created_at: datetime
     video: VideoOut
+
+    model_config = {"from_attributes": True}
+
+
+# ---- Publishing / connections ----
+
+
+class ConnectionOut(BaseModel):
+    """One publish target's connection state for the current user."""
+
+    target: PublishTarget
+    connected: bool
+    # Connected AND the token carries the scope needed to publish. A user can
+    # be connected for sign-in yet still need to reconnect granting upload.
+    can_publish: bool
+    username: str | None = None
+
+
+class PublishTargetIn(BaseModel):
+    target: PublishTarget
+    title: str | None = Field(default=None, max_length=200)
+    caption: str | None = Field(default=None, max_length=2200)
+    # Platform visibility. TikTok requires one of its creator_info options;
+    # others map "public"/"private". Defaults are applied server-side.
+    privacy: str | None = Field(default=None, max_length=32)
+
+
+class PublishCreateRequest(BaseModel):
+    targets: list[PublishTargetIn] = Field(min_length=1, max_length=4)
+
+
+class PublishJobOut(BaseModel):
+    id: str
+    target: PublishTarget
+    status: ClipStatus
+    external_url: str | None = None
+    error: str | None = None
+    created_at: datetime
 
     model_config = {"from_attributes": True}

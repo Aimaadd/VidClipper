@@ -26,9 +26,19 @@ def sqs_client():
 
 def enqueue_clip_job(clip_job_id: str) -> None:
     settings = get_settings()
+    # No "kind" key: clip jobs predate the discriminator, and the worker
+    # treats a message without one as a clip job for backward compatibility.
     sqs_client().send_message(
         QueueUrl=settings.sqs_queue_url,
         MessageBody=json.dumps({"clip_job_id": clip_job_id}),
+    )
+
+
+def enqueue_publish_job(publish_job_id: str) -> None:
+    settings = get_settings()
+    sqs_client().send_message(
+        QueueUrl=settings.sqs_queue_url,
+        MessageBody=json.dumps({"kind": "publish", "publish_job_id": publish_job_id}),
     )
 
 

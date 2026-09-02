@@ -11,12 +11,27 @@ from pathlib import Path
 
 from sqlalchemy import select
 
-from app.aws import enqueue_clip_job, s3_client, sqs_client
+from app.aws import (
+    clip_public_url,
+    enqueue_clip_job,
+    enqueue_publish_job,
+    s3_client,
+    sqs_client,
+)
+from app.clerk_api import ClerkError, OAuthTokenUnavailableError, get_oauth_token
 from app.config import get_settings
 from app.db import SessionLocal
-from app.models import ClipJob, ClipStatus
+from app.models import (
+    CLERK_PROVIDER_FOR_TARGET,
+    ClipJob,
+    ClipStatus,
+    PlatformConnection,
+    PublishJob,
+    PublishTarget,
+)
 from app.rendering import RenderSpec
 from worker.clipper import ClipExtractionError, extract_clip
+from worker.publish import PUBLISHERS, PublishError, PublishRequest
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("worker")
@@ -264,6 +279,167 @@ def _handle_extraction_failure(
     return MessageOutcome.DELETE
 
 
+# ---- Publishing ----
+
+
+def _set_publish_state(
+    publish_job_id: str,
+    status: ClipStatus,
+    error: str | None,
+    external_url: str | None = None,
+    external_id: str | None = None,
+) -> None:
+    with SessionLocal() as db:
+        job = db.get(PublishJob, publish_job_id)
+        if job is None:
+            return
+        job.status = status
+        job.error = error
+        if external_url is not None:
+            job.external_url = external_url
+        if external_id is not None:
+            job.external_id = external_id
+        if status in (ClipStatus.completed, ClipStatus.failed):
+            job.completed_at = datetime.now(timezone.utc)
+        db.commit()
+
+
+def _handle_publish_failure(
+    publish_job_id: str, exc: PublishError, receive_count: int
+) -> MessageOutcome:
+    logger.error(
+        "Publish job %s failed (retryable=%s, attempt %d/%d): %s",
+        publish_job_id,
+        exc.retryable,
+        receive_count,
+        MAX_RECEIVE_COUNT,
+        exc,
+    )
+    if exc.retryable and receive_count < MAX_RECEIVE_COUNT:
+        _set_publish_state(publish_job_id, ClipStatus.queued, exc.user_message)
+        return MessageOutcome.RETAIN
+    _set_publish_state(publish_job_id, ClipStatus.failed, exc.user_message)
+    return MessageOutcome.DELETE
+
+
+def _resolve_publish_token(job: PublishJob, clerk_user_id: str, db) -> tuple[str, str | None]:
+    """Return (access_token, account_id) for the target, or raise PublishError."""
+    if job.target == PublishTarget.instagram:
+        conn = db.scalar(
+            select(PlatformConnection).where(
+                PlatformConnection.user_id == job.user_id,
+                PlatformConnection.platform == "instagram",
+            )
+        )
+        if conn is None:
+            raise PublishError(
+                "no instagram connection",
+                retryable=False,
+                user_message="Reconnect your Instagram account to publish",
+            )
+        return conn.access_token, conn.external_account_id
+
+    provider = CLERK_PROVIDER_FOR_TARGET[job.target]
+    try:
+        return get_oauth_token(clerk_user_id, provider), None
+    except OAuthTokenUnavailableError as exc:
+        raise PublishError(
+            str(exc),
+            retryable=False,
+            user_message=f"Reconnect your {job.target.value} account to publish",
+        ) from exc
+    except ClerkError as exc:  # transient Clerk/network issue
+        raise PublishError(str(exc), retryable=True, user_message="Publishing failed") from exc
+
+
+def process_publish_job(publish_job_id: str, receive_count: int = 1) -> MessageOutcome:
+    settings = get_settings()
+    with SessionLocal() as db:
+        job = db.get(PublishJob, publish_job_id)
+        if job is None:
+            logger.warning("Publish job %s not found, skipping", publish_job_id)
+            return MessageOutcome.DELETE
+        if job.status == ClipStatus.completed:
+            return MessageOutcome.DELETE
+        if (
+            job.status == ClipStatus.processing
+            and _age_seconds(job.updated_at) < PROCESSING_OWNERSHIP_SECONDS
+        ):
+            return MessageOutcome.RETAIN
+
+        clip = db.get(ClipJob, job.clip_id)
+        if clip is None or clip.s3_key is None:
+            _set_publish_state(publish_job_id, ClipStatus.failed, "Clip is unavailable")
+            return MessageOutcome.DELETE
+
+        job.status = ClipStatus.processing
+        job.error = None
+        if job.processing_started_at is None:
+            job.processing_started_at = datetime.now(timezone.utc)
+        db.commit()
+
+        target = job.target
+        title = job.title or (clip.video.title or "VidClipper clip")
+        caption = job.caption or ""
+        privacy = job.privacy or "private"
+        clerk_user_id = job.user.clerk_user_id
+        s3_key = clip.s3_key
+        public_url = clip_public_url(s3_key)
+        try:
+            access_token, account_id = _resolve_publish_token(job, clerk_user_id, db)
+        except PublishError as exc:
+            return _handle_publish_failure(publish_job_id, exc, receive_count)
+
+    summary = {
+        "publish_job_id": publish_job_id,
+        "target": target.value,
+        "receive_count": receive_count,
+        "outcome": None,
+        "error_class": None,
+    }
+    try:
+        try:
+            with tempfile.TemporaryDirectory(prefix="vidclipper-pub-") as tmp:
+                local_path = None
+                # Instagram pulls the video from the public URL; every other
+                # target uploads the bytes, so fetch them locally first.
+                if target != PublishTarget.instagram:
+                    local_path = Path(tmp) / "clip.mp4"
+                    s3_client().download_file(settings.s3_bucket, s3_key, str(local_path))
+                req = PublishRequest(
+                    clip_local_path=local_path,
+                    clip_public_url=public_url,
+                    title=title,
+                    caption=caption,
+                    privacy=privacy,
+                    access_token=access_token,
+                    account_id=account_id,
+                )
+                result = PUBLISHERS[target](req)
+        except PublishError as exc:
+            summary["error_class"] = type(exc).__name__
+            outcome = _handle_publish_failure(publish_job_id, exc, receive_count)
+            summary["outcome"] = "retry" if outcome is MessageOutcome.RETAIN else "failed"
+            return outcome
+        except Exception as exc:
+            summary["error_class"] = type(exc).__name__
+            summary["outcome"] = "crashed"
+            raise
+
+        _set_publish_state(
+            publish_job_id,
+            ClipStatus.completed,
+            None,
+            external_url=result.external_url,
+            external_id=result.external_id,
+        )
+        summary["outcome"] = "completed"
+        logger.info("Publish job %s completed -> %s", publish_job_id, result.external_url)
+        return MessageOutcome.DELETE
+    finally:
+        logger.info("%s%s", "PUBLISH_SUMMARY ", json.dumps(summary))
+
+
 def run_reconciliation_sweep() -> None:
     """Recover stranded jobs (P0-5).
 
@@ -304,6 +480,38 @@ def run_reconciliation_sweep() -> None:
             job.error = "Processing timed out"
             job.completed_at = now
             logger.warning("Sweep: failed stale processing job %s", job.id)
+
+        # Same terminal-state guarantee for publish jobs.
+        stale_pub_queued = (
+            db.execute(
+                select(PublishJob).where(
+                    PublishJob.status == ClipStatus.queued,
+                    PublishJob.updated_at < now - timedelta(seconds=STALE_QUEUED_SECONDS),
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for job in stale_pub_queued:
+            enqueue_publish_job(job.id)
+            job.updated_at = now
+            logger.warning("Sweep: re-enqueued stale queued publish job %s", job.id)
+
+        stale_pub_processing = (
+            db.execute(
+                select(PublishJob).where(
+                    PublishJob.status == ClipStatus.processing,
+                    PublishJob.updated_at < now - timedelta(seconds=STALE_PROCESSING_SECONDS),
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for job in stale_pub_processing:
+            job.status = ClipStatus.failed
+            job.error = "Publishing timed out"
+            job.completed_at = now
+            logger.warning("Sweep: failed stale processing publish job %s", job.id)
 
         db.commit()
 
@@ -354,7 +562,12 @@ def run_forever() -> None:
                 receive_count = int(
                     message.get("Attributes", {}).get("ApproximateReceiveCount", "1")
                 )
-                outcome = process_job(body["clip_job_id"], receive_count)
+                # Messages without a "kind" are clip jobs (predate the
+                # discriminator); "publish" routes to the platform dispatcher.
+                if body.get("kind") == "publish":
+                    outcome = process_publish_job(body["publish_job_id"], receive_count)
+                else:
+                    outcome = process_job(body["clip_job_id"], receive_count)
             except Exception:
                 logger.exception("Unexpected error processing message; leaving for retry/DLQ")
                 continue

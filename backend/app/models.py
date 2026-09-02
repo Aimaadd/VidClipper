@@ -3,7 +3,7 @@ import secrets
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, DateTime, Enum, Float, ForeignKey, String, Text
+from sqlalchemy import JSON, DateTime, Enum, Float, ForeignKey, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -37,6 +37,23 @@ class ClipStatus(str, enum.Enum):
     processing = "processing"
     completed = "completed"
     failed = "failed"
+
+
+class PublishTarget(str, enum.Enum):
+    youtube = "youtube"
+    tiktok = "tiktok"
+    x = "x"
+    instagram = "instagram"
+
+
+# Which Clerk social-connection provider backs each publish target's token.
+# Instagram is not a Clerk provider (see platform_connections). YouTube uploads
+# use the Google connection's youtube.upload scope.
+CLERK_PROVIDER_FOR_TARGET: dict[PublishTarget, str] = {
+    PublishTarget.youtube: "google",
+    PublishTarget.tiktok: "tiktok",
+    PublishTarget.x: "x",
+}
 
 
 class User(Base):
@@ -100,3 +117,67 @@ class ClipJob(Base):
 
     user: Mapped[User | None] = relationship(back_populates="clips")
     video: Mapped[Video] = relationship(back_populates="clips")
+
+
+class PublishJob(Base):
+    """A request to publish one finished clip to one external platform."""
+
+    __tablename__ = "publish_jobs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    clip_id: Mapped[str] = mapped_column(ForeignKey("clip_jobs.id"), index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    target: Mapped[PublishTarget] = mapped_column(
+        Enum(PublishTarget, native_enum=False, length=16)
+    )
+    status: Mapped[ClipStatus] = mapped_column(
+        Enum(ClipStatus, native_enum=False, length=16), default=ClipStatus.queued, index=True
+    )
+    title: Mapped[str | None] = mapped_column(Text, nullable=True)
+    caption: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # TikTok compliance requires the creator to pick a privacy level; other
+    # targets map it to their own visibility ("public"/"private"/...).
+    privacy: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    external_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    external_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    processing_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+    clip: Mapped[ClipJob] = relationship()
+    user: Mapped[User] = relationship()
+
+
+class PlatformConnection(Base):
+    """A first-party OAuth connection Clerk does not manage (Instagram).
+
+    Clerk-managed providers (Google/Twitch/TikTok/X) are read via the Clerk
+    Backend API and are not stored here.
+    """
+
+    __tablename__ = "platform_connections"
+    __table_args__ = (UniqueConstraint("user_id", "platform", name="uq_connection_user_platform"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    platform: Mapped[str] = mapped_column(String(32))
+    access_token: Mapped[str] = mapped_column(Text)
+    token_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    external_account_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    external_username: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+    user: Mapped[User] = relationship()

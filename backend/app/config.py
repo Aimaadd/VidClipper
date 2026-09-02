@@ -22,6 +22,22 @@ class Settings(BaseSettings):
     # Clerk auth. Auth is optional when unset (local dev).
     clerk_issuer: str | None = None  # e.g. https://your-app.clerk.accounts.dev
     clerk_authorized_parties: str | None = None  # comma-separated origins
+    # Clerk Backend API secret (sk_...). Required to read users' connected
+    # accounts and fetch fresh per-provider OAuth tokens for publishing.
+    clerk_secret_key: str | None = None
+    clerk_api_base_url: str = "https://api.clerk.com/v1"
+
+    # Publishing
+    rate_limit_publish_per_hour: int = 60  # per user, across all targets
+    max_active_publish_jobs_per_user: int = 10  # queued + processing
+
+    # Instagram (not a Clerk provider): first-party Business Login connect flow.
+    instagram_app_id: str | None = None
+    instagram_app_secret: str | None = None
+    # Where the IG OAuth callback returns; must match the Meta app config.
+    instagram_redirect_uri: str | None = None
+    # Where to send the user's browser after connect completes.
+    frontend_base_url: str = "http://localhost:3000"
 
     cors_origins: str = "http://localhost:3000"
 
