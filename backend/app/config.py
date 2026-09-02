@@ -45,9 +45,22 @@ class Settings(BaseSettings):
     ytdlp_metadata_timeout_seconds: int = 10
     ytdlp_metadata_concurrency: int = 4  # max concurrent yt-dlp metadata subprocesses per process
 
+    # Preview-frame grabs (region editor). Each grab spawns yt-dlp + ffmpeg,
+    # so it gets its own (tighter) concurrency bound, subprocess timeout and
+    # per-IP rate limit, independent of the metadata resolver.
+    frame_grab_concurrency: int = 2
+    frame_grab_timeout_seconds: int = 20
+    frame_grab_rate_per_min: int = 30  # per IP
+
     # DB pool sizing (API process; worker configures its own engine)
     db_pool_size: int = 5
     db_max_overflow: int = 5
+
+    # Auto-captions (worker): faster-whisper model size and CTranslate2
+    # compute type. CPU-only int8 is the cheapest accurate configuration;
+    # operators can trade accuracy for speed (e.g. "tiny"/"base") via env.
+    faster_whisper_model: str = "small"
+    faster_whisper_compute_type: str = "int8"
 
     # YouTube PO tokens (P0-6). Base URL of the bgutil companion HTTP server
     # the bgutil-ytdlp-pot-provider plugin fetches proof-of-origin tokens

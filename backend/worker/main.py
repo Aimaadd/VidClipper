@@ -15,6 +15,7 @@ from app.aws import enqueue_clip_job, s3_client, sqs_client
 from app.config import get_settings
 from app.db import SessionLocal
 from app.models import ClipJob, ClipStatus
+from app.rendering import RenderSpec
 from worker.clipper import ClipExtractionError, extract_clip
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -162,6 +163,15 @@ def process_job(clip_job_id: str, receive_count: int = 1) -> MessageOutcome:
         source_url = clip.video.source_url
         platform = clip.video.platform.value
         start, end = clip.start_seconds, clip.end_seconds
+        # Null render_spec => original passthrough (copy-first). A present
+        # spec was validated by the API against the shared contract; a row
+        # that no longer validates raises here and follows the unexpected-
+        # error path (message retained, then DLQ via redrive).
+        render_spec = (
+            RenderSpec.model_validate(clip.render_spec)
+            if clip.render_spec is not None
+            else None
+        )
 
     # One structured line per processed job (P1-8), grep-able via the stable
     # JOB_SUMMARY prefix. Emitted for every outcome of an actual processing
@@ -172,6 +182,10 @@ def process_job(clip_job_id: str, receive_count: int = 1) -> MessageOutcome:
         "platform": platform,
         "requested_duration": round(end - start, 3),
         "path": None,
+        "layout": render_spec.layout.value if render_spec else None,
+        "captions": render_spec.captions.enabled if render_spec else False,
+        "transcribed": None,
+        "transcribe_seconds": None,
         "download_seconds": None,
         "process_seconds": None,
         "total_seconds": None,
@@ -184,8 +198,12 @@ def process_job(clip_job_id: str, receive_count: int = 1) -> MessageOutcome:
     try:
         try:
             with tempfile.TemporaryDirectory(prefix="vidclipper-") as tmp:
-                result = extract_clip(source_url, start, end, Path(tmp))
+                result = extract_clip(
+                    source_url, start, end, Path(tmp), render_spec=render_spec
+                )
                 summary["path"] = result.mode
+                summary["transcribed"] = result.transcribed
+                summary["transcribe_seconds"] = result.transcribe_seconds
                 summary["download_seconds"] = round(result.download_seconds, 3)
                 summary["process_seconds"] = round(result.process_seconds, 3)
                 summary["output_bytes"] = result.output_bytes
