@@ -419,6 +419,13 @@ def test_vertical_output_is_validated(runner, no_captions, tmp_path):
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def no_thumbnail(monkeypatch):
+    """Keep the poster-frame ffmpeg out of these routing tests (thumbnails
+    are covered in test_worker_reliability)."""
+    monkeypatch.setattr(worker_main, "generate_thumbnail", lambda *a, **k: None)
+
+
 @pytest.fixture()
 def worker_db(monkeypatch, session_factory):
     monkeypatch.setattr(worker_main, "SessionLocal", session_factory)
