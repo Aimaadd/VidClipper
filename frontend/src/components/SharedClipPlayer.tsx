@@ -1,3 +1,4 @@
+import { OwnerShareControls } from "@/components/OwnerShareControls";
 import { Button } from "@/components/ui/button";
 import type { Clip } from "@/lib/api";
 
@@ -32,6 +33,8 @@ export function SharedClipPlayer({ clip }: { clip: Clip }) {
         >
           Watch the Full Video
         </Button>
+        {/* Rendered only when the signed-in viewer owns this clip. */}
+        <OwnerShareControls clip={clip} />
       </div>
     </>
   );

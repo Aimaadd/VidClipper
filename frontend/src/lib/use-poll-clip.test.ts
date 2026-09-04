@@ -3,8 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Clip, ClipStatus } from "@/lib/api";
 import {
+  POLL_BACKOFF_AFTER_MS,
   POLL_INTERVAL_MS,
+  POLL_SLOW_INTERVAL_MS,
   POLL_TIMEOUT_MS,
+  nextPollDelay,
   shouldContinuePolling,
   usePollClip,
 } from "@/lib/use-poll-clip";
@@ -37,6 +40,18 @@ async function advance(ms: number) {
     await vi.advanceTimersByTimeAsync(ms);
   });
 }
+
+describe("nextPollDelay", () => {
+  it("polls every 2s while the clip is fresh", () => {
+    expect(nextPollDelay(0)).toBe(POLL_INTERVAL_MS);
+    expect(nextPollDelay(POLL_BACKOFF_AFTER_MS - 1)).toBe(POLL_INTERVAL_MS);
+  });
+
+  it("backs off to 5s once 30s have elapsed", () => {
+    expect(nextPollDelay(POLL_BACKOFF_AFTER_MS)).toBe(POLL_SLOW_INTERVAL_MS);
+    expect(nextPollDelay(POLL_TIMEOUT_MS)).toBe(POLL_SLOW_INTERVAL_MS);
+  });
+});
 
 describe("shouldContinuePolling", () => {
   it("continues while queued/processing before the cutoff", () => {
@@ -130,9 +145,9 @@ describe("usePollClip", () => {
     expect(fetchClip).toHaveBeenCalledTimes(callsAtCutoff);
   });
 
-  it("polls at a custom interval when one is provided", async () => {
+  it("polls at a custom delay when one is provided", async () => {
     const fetchClip = vi.fn().mockResolvedValue(makeClip("processing"));
-    renderHook(() => usePollClip(initialClip, fetchClip, 3_000));
+    renderHook(() => usePollClip(initialClip, fetchClip, () => 3_000));
 
     await advance(POLL_INTERVAL_MS);
     expect(fetchClip).not.toHaveBeenCalled();
@@ -142,6 +157,27 @@ describe("usePollClip", () => {
 
     await advance(3_000);
     expect(fetchClip).toHaveBeenCalledTimes(2);
+  });
+
+  it("backs off from 2s to 5s polls after 30s of waiting", async () => {
+    const fetchClip = vi.fn().mockResolvedValue(makeClip("processing"));
+    renderHook(() => usePollClip(initialClip, fetchClip));
+
+    // 2s cadence up to the 30s mark: polls at 2s, 4s, …, 30s.
+    await advance(POLL_BACKOFF_AFTER_MS);
+    expect(fetchClip).toHaveBeenCalledTimes(
+      POLL_BACKOFF_AFTER_MS / POLL_INTERVAL_MS,
+    );
+
+    // The next poll only fires a full slow interval later, not at +2s.
+    await advance(POLL_INTERVAL_MS);
+    expect(fetchClip).toHaveBeenCalledTimes(
+      POLL_BACKOFF_AFTER_MS / POLL_INTERVAL_MS,
+    );
+    await advance(POLL_SLOW_INTERVAL_MS - POLL_INTERVAL_MS);
+    expect(fetchClip).toHaveBeenCalledTimes(
+      POLL_BACKOFF_AFTER_MS / POLL_INTERVAL_MS + 1,
+    );
   });
 
   it("keeps polling through transient fetch errors", async () => {

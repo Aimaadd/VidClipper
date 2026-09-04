@@ -1,10 +1,12 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { cache } from "react";
 
 import { BrandMark } from "@/components/BrandMark";
 import { SharedClipPlayer } from "@/components/SharedClipPlayer";
 import { ShareProcessing } from "@/components/ShareProcessing";
+import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { API_URL, type Clip } from "@/lib/api";
 import { formatTime } from "@/lib/format";
@@ -18,10 +20,13 @@ type ShareFetchResult =
   | { kind: "not-found" }
   | { kind: "unavailable" };
 
-async function fetchClip(slug: string): Promise<ShareFetchResult> {
+// React cache() dedupes the generateMetadata + page fetches within a render
+// pass (the AbortSignal below opts the raw fetch out of Next's memoization);
+// revalidate: 60 keeps responses in the data cache across requests.
+const fetchClip = cache(async (slug: string): Promise<ShareFetchResult> => {
   try {
     const res = await fetch(`${API_URL}/api/clips/share/${slug}`, {
-      cache: "no-store",
+      next: { revalidate: 60 },
       // A stalled API must not hang the page render indefinitely.
       signal: AbortSignal.timeout(5000),
     });
@@ -32,7 +37,7 @@ async function fetchClip(slug: string): Promise<ShareFetchResult> {
     // API unreachable or timed out — branded error state instead of a 500.
     return { kind: "unavailable" };
   }
-}
+});
 
 /** Expired via the API flag, or completed but the file is gone (S3 lifecycle). */
 function isExpired(clip: Clip): boolean {
@@ -52,6 +57,9 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
     clip.video.channel ? ` from ${clip.video.channel}` : ""
   }, made with VidClipper.`;
 
+  // Prefer the clip's own poster frame; fall back to the source video's.
+  const poster = clip.thumbnail_url ?? clip.video.thumbnail_url;
+
   return {
     title,
     description,
@@ -59,7 +67,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
       title,
       description,
       type: "video.other",
-      images: clip.video.thumbnail_url ? [clip.video.thumbnail_url] : undefined,
+      images: poster ? [poster] : undefined,
       videos: clip.clip_url
         ? [{ url: clip.clip_url, type: "video/mp4", width: 1280, height: 720 }]
         : undefined,
@@ -130,7 +138,7 @@ export default async function SharePage({ params }: PageProps) {
       {clip.status === "completed" && clip.clip_url ? (
         <SharedClipPlayer clip={clip} />
       ) : clip.status === "failed" ? (
-        <p className="text-destructive">This clip could not be created.</p>
+        <Alert variant="error">This clip could not be created.</Alert>
       ) : (
         <ShareProcessing clip={clip} />
       )}

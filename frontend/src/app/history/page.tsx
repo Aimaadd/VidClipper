@@ -1,10 +1,12 @@
 "use client";
 
+import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
+import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { Card, CardContent } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
 import { listMyClips, type Clip } from "@/lib/api";
 import { useAuthToken } from "@/lib/auth-context";
 import { STATUS_LABELS, formatTime } from "@/lib/format";
@@ -36,20 +38,19 @@ export default function HistoryPage() {
           Sign in to see your clip history.
         </p>
       )}
-      {error && <p className="text-destructive">{error}</p>}
+      {error && <Alert variant="error">{error}</Alert>}
       {isSignedIn && !clips && !error && (
         // Loading skeletons matching the clip row layout.
-        <div className="flex flex-col gap-6" aria-hidden="true">
+        <div className="divide-y rounded-lg border" aria-hidden="true">
           {[0, 1, 2].map((i) => (
-            <Card key={i}>
-              <CardContent className="flex items-center justify-between gap-4 pt-6">
-                <div className="flex min-w-0 grow flex-col gap-2">
-                  <div className="h-4 w-1/2 animate-pulse rounded bg-muted" />
-                  <div className="h-3.5 w-2/3 animate-pulse rounded bg-muted" />
-                </div>
-                <div className="h-5 w-16 shrink-0 animate-pulse rounded-full bg-muted" />
-              </CardContent>
-            </Card>
+            <div key={i} className="flex items-center gap-4 p-3">
+              <div className="aspect-video w-24 shrink-0 animate-pulse rounded-md bg-muted" />
+              <div className="flex min-w-0 grow flex-col gap-2">
+                <div className="h-4 w-1/2 animate-pulse rounded bg-muted" />
+                <div className="h-3.5 w-2/3 animate-pulse rounded bg-muted" />
+              </div>
+              <div className="h-5 w-16 shrink-0 animate-pulse rounded-full bg-muted" />
+            </div>
           ))}
         </div>
       )}
@@ -63,42 +64,59 @@ export default function HistoryPage() {
         </p>
       )}
 
-      {clips?.map((clip) => (
-        <Card key={clip.id}>
-          <CardContent className="flex items-center justify-between gap-4 pt-6">
-            <div className="min-w-0">
-              <p className="truncate font-medium">
-                {clip.video.title ?? "Untitled video"}
-              </p>
-              <p className="text-sm text-muted-foreground tabular-nums">
-                {formatTime(clip.start_seconds)} – {formatTime(clip.end_seconds)} ·{" "}
-                {new Date(clip.created_at).toLocaleString()}
-              </p>
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              <Badge
-                variant={
-                  clip.status === "completed"
-                    ? "default"
-                    : clip.status === "failed"
-                      ? "destructive"
-                      : "secondary"
-                }
-              >
-                {STATUS_LABELS[clip.status]}
-              </Badge>
-              {clip.status === "completed" && (
-                <Link
-                  href={`/c/${clip.share_slug}`}
-                  className="text-sm underline"
+      {clips && clips.length > 0 && (
+        <div className="divide-y rounded-lg border">
+          {clips.map((clip) => (
+            <div key={clip.id} className="flex items-center gap-4 p-3">
+              <div className="aspect-video w-24 shrink-0 overflow-hidden rounded-md bg-muted">
+                {clip.thumbnail_url && (
+                  <Image
+                    src={clip.thumbnail_url}
+                    alt=""
+                    width={160}
+                    height={90}
+                    unoptimized
+                    className="h-full w-full object-cover"
+                  />
+                )}
+              </div>
+              <div className="min-w-0 grow">
+                <p className="truncate text-sm font-medium">
+                  {clip.video.title ?? "Untitled video"}
+                </p>
+                <p className="text-xs text-muted-foreground tabular-nums">
+                  {formatTime(clip.start_seconds)} –{" "}
+                  {formatTime(clip.end_seconds)} ·{" "}
+                  {new Date(clip.created_at).toLocaleString()}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-3">
+                <Badge
+                  variant={
+                    clip.status === "completed"
+                      ? "default"
+                      : clip.status === "failed"
+                        ? "destructive"
+                        : "secondary"
+                  }
                 >
-                  Open
-                </Link>
-              )}
+                  {STATUS_LABELS[clip.status]}
+                </Badge>
+                {clip.status === "completed" && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    nativeButton={false}
+                    render={<Link href={`/c/${clip.share_slug}`} />}
+                  >
+                    Open
+                  </Button>
+                )}
+              </div>
             </div>
-          </CardContent>
-        </Card>
-      ))}
+          ))}
+        </div>
+      )}
     </main>
   );
 }

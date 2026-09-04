@@ -1,12 +1,13 @@
 "use client";
 
 import Image from "next/image";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { IndeterminateProgress } from "@/components/IndeterminateProgress";
 import { OutputSettings } from "@/components/OutputSettings";
 import { ShareDialog } from "@/components/ShareDialog";
 import { SignInDialog } from "@/components/SignInDialog";
+import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -15,8 +16,16 @@ import { Slider } from "@/components/ui/slider";
 import { TwitchPlayer } from "@/components/players/TwitchPlayer";
 import { YouTubePlayer } from "@/components/players/YouTubePlayer";
 import type { PlayerHandle } from "@/components/players/types";
-import { createClip, getClip, type Clip, type Video } from "@/lib/api";
+import {
+  DEFAULT_APP_CONFIG,
+  createClip,
+  getAppConfig,
+  getClip,
+  type Clip,
+  type Video,
+} from "@/lib/api";
 import { useAuthToken } from "@/lib/auth-context";
+import { clampClipRange } from "@/lib/clip-range";
 import {
   defaultOutputState,
   isOutputReady,
@@ -27,23 +36,39 @@ import {
   STATUS_LABELS,
   formatTime,
   parseTime,
+  phaseLabel,
   sliderLargeStep,
 } from "@/lib/format";
 import { usePollClip } from "@/lib/use-poll-clip";
-
-const MAX_CLIP_SECONDS = 300;
 
 interface Props {
   video: Video;
 }
 
 export function ClipEditor({ video }: Props) {
-  const duration = video.duration_seconds ?? 3600;
+  // Null when the provider did not report a length: the timeline slider is
+  // hidden and timestamps are entered manually, with no upper-bound check.
+  const duration = video.duration_seconds;
   const playerRef = useRef<PlayerHandle>(null);
+
+  // Served by the API so the limit is defined in one place; the constant
+  // fallback covers offline/tests until the config resolves.
+  const [maxClipSeconds, setMaxClipSeconds] = useState(
+    DEFAULT_APP_CONFIG.max_clip_seconds,
+  );
+  useEffect(() => {
+    let active = true;
+    void getAppConfig().then((config) => {
+      if (active) setMaxClipSeconds(config.max_clip_seconds);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const [range, setRange] = useState<[number, number]>([
     0,
-    Math.min(15, duration),
+    Math.min(15, duration ?? 15),
   ]);
   const [startText, setStartText] = useState(formatTime(range[0]));
   const [endText, setEndText] = useState(formatTime(range[1]));
@@ -72,7 +97,7 @@ export function ClipEditor({ video }: Props) {
 
   const setFromPlayhead = (which: "start" | "end") => {
     const t = playerRef.current?.getCurrentTime() ?? 0;
-    applyRange(which === "start" ? [Math.min(t, end - 1), end] : [start, Math.max(t, start + 1)]);
+    applyRange(clampClipRange(which, t, range, duration));
   };
 
   const commitTimeText = (which: "start" | "end", value: string) => {
@@ -82,9 +107,7 @@ export function ClipEditor({ video }: Props) {
       setEndText(formatTime(end));
       return;
     }
-    const clamped = Math.min(Math.max(parsed, 0), duration);
-    if (which === "start") applyRange([Math.min(clamped, end - 1), end]);
-    else applyRange([start, Math.max(clamped, start + 1)]);
+    applyRange(clampClipRange(which, parsed, range, duration));
   };
 
   const submit = async () => {
@@ -125,7 +148,7 @@ export function ClipEditor({ video }: Props) {
         <TwitchPlayer ref={playerRef} videoId={video.source_id} />
       )}
       {video.platform === "kick" && (
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-3">
           {video.thumbnail_url && (
             <Image
               src={video.thumbnail_url}
@@ -136,36 +159,54 @@ export function ClipEditor({ video }: Props) {
               className="aspect-video w-full rounded-lg object-cover"
             />
           )}
-          <p className="text-sm text-muted-foreground">
-            Kick does not support embedded scrubbing — set the start and end
-            times below (open the VOD on Kick to find them).
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+            <p className="text-sm text-muted-foreground">
+              Kick can&apos;t be scrubbed here — find your timestamps on Kick
+              and enter them below.
+            </p>
+            <Button
+              variant="outline"
+              size="sm"
+              nativeButton={false}
+              render={
+                <a href={video.source_url} target="_blank" rel="noopener" />
+              }
+            >
+              Open on Kick
+            </Button>
+          </div>
         </div>
       )}
 
       <Card>
         <CardContent className="flex flex-col gap-5 pt-6">
-          <div className="flex flex-col gap-1.5">
-            <Slider
-              className="pt-10"
-              min={0}
-              max={Math.ceil(duration)}
-              step={1}
-              largeStep={sliderLargeStep(duration)}
-              value={range}
-              formatLabel={(v) => formatTime(v)}
-              getThumbAriaLabel={(index) =>
-                index === 0 ? "Clip start time" : "Clip end time"
-              }
-              onValueChange={(v) => {
-                if (Array.isArray(v)) applyRange([v[0], v[1]]);
-              }}
-            />
-            <div className="flex justify-between text-xs text-muted-foreground tabular-nums">
-              <span>0:00</span>
-              <span>{formatTime(duration)}</span>
+          {duration !== null ? (
+            <div className="flex flex-col gap-1.5">
+              <Slider
+                className="pt-10"
+                min={0}
+                max={Math.ceil(duration)}
+                step={1}
+                largeStep={sliderLargeStep(duration)}
+                value={range}
+                formatLabel={(v) => formatTime(v)}
+                getThumbAriaLabel={(index) =>
+                  index === 0 ? "Clip start time" : "Clip end time"
+                }
+                onValueChange={(v) => {
+                  if (Array.isArray(v)) applyRange([v[0], v[1]]);
+                }}
+              />
+              <div className="flex justify-between text-xs text-muted-foreground tabular-nums">
+                <span>0:00</span>
+                <span>{formatTime(duration)}</span>
+              </div>
             </div>
-          </div>
+          ) : (
+            <Alert variant="info">
+              Video length unknown — enter timestamps manually.
+            </Alert>
+          )}
 
           <div className="flex flex-wrap items-end gap-4">
             <label className="flex flex-col gap-1 text-sm">
@@ -194,9 +235,9 @@ export function ClipEditor({ video }: Props) {
             </label>
             <div className="ml-auto text-sm text-muted-foreground tabular-nums">
               Clip length: {formatTime(clipLength)}
-              {clipLength > MAX_CLIP_SECONDS && (
+              {clipLength > maxClipSeconds && (
                 <span className="ml-2 text-destructive">
-                  (max {formatTime(MAX_CLIP_SECONDS)})
+                  (max {formatTime(maxClipSeconds)})
                 </span>
               )}
             </div>
@@ -244,7 +285,7 @@ export function ClipEditor({ video }: Props) {
                 disabled={
                   creating ||
                   clipLength <= 0 ||
-                  clipLength > MAX_CLIP_SECONDS ||
+                  clipLength > maxClipSeconds ||
                   !isOutputReady(output)
                 }
               >
@@ -264,7 +305,7 @@ export function ClipEditor({ video }: Props) {
                 : "Clips keep original quality and may include a few extra seconds around your selection."}
             </p>
             <div aria-live="polite">
-              {error && <p className="text-sm text-destructive">{error}</p>}
+              {error && <Alert variant="error">{error}</Alert>}
             </div>
           </div>
 
@@ -315,7 +356,15 @@ function ClipProgress({ clip, timedOut }: { clip: Clip; timedOut: boolean }) {
       </div>
 
       {pending && !timedOut && (
-        <IndeterminateProgress label="Clip processing" />
+        <>
+          <IndeterminateProgress label="Clip processing" />
+          <div
+            aria-live="polite"
+            className="text-sm text-muted-foreground empty:hidden"
+          >
+            {phaseLabel(clip.phase)}
+          </div>
+        </>
       )}
 
       {pending && timedOut && (
@@ -342,7 +391,7 @@ function ClipProgress({ clip, timedOut }: { clip: Clip; timedOut: boolean }) {
       )}
 
       {clip.status === "failed" && (
-        <p className="text-sm text-destructive">{clip.error ?? "Clip failed"}</p>
+        <Alert variant="error">{clip.error ?? "Clip failed"}</Alert>
       )}
 
       {clip.status === "completed" && clip.clip_url && (

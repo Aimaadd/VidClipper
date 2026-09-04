@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import type { ClipStatus } from "@/lib/api";
 import {
+  PHASE_LABELS,
   STATUS_LABELS,
   formatTime,
   parseTime,
+  phaseLabel,
   sliderLargeStep,
 } from "@/lib/format";
 
@@ -31,11 +33,43 @@ describe("parseTime", () => {
     ["", null],
     ["abc", null],
     ["1:-5", null],
-    // Known quirk: out-of-range minute/second parts are not rejected,
-    // "1:99" parses as 1*60 + 99 = 159. Pinned to current behavior.
-    ["1:99", 159],
+    // Out-of-range trailing components are rejected, not carried over.
+    ["1:99", null],
+    ["1:60", null],
+    ["1:59", 119],
+    ["1:60:00", null],
+    ["1:00:99", null],
+    // The leading component is unbounded: 90 minutes is a valid timestamp.
+    ["90:00", 5400],
+    // Non-finite numbers are rejected even though Number() accepts them.
+    ["Infinity", null],
+    ["1e999", null],
+    ["1:2:3:4", null],
   ])("parseTime(%j) -> %j", (input, expected) => {
     expect(parseTime(input)).toBe(expected);
+  });
+});
+
+describe("phaseLabel", () => {
+  it.each([
+    ["downloading", "Downloading…"],
+    ["rendering", "Rendering…"],
+    ["uploading", "Uploading…"],
+    // Absent or unexpected phases render nothing, never the raw value.
+    [null, null],
+    [undefined, null],
+    ["", null],
+    ["mystery", null],
+  ] as const)("phaseLabel(%j) -> %j", (input, expected) => {
+    expect(phaseLabel(input)).toBe(expected);
+  });
+
+  it("covers every known phase", () => {
+    expect(Object.keys(PHASE_LABELS).sort()).toEqual([
+      "downloading",
+      "rendering",
+      "uploading",
+    ]);
   });
 });
 

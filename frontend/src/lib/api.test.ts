@@ -21,6 +21,86 @@ describe("frameUrl", () => {
   });
 });
 
+describe("request headers", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("does not send Content-Type on GETs (keeps them simple CORS requests)", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ id: "clip-1" }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { getClip } = await import("@/lib/api");
+    await getClip("clip-1", "tok");
+
+    const [, init] = fetchMock.mock.calls[0];
+    expect(init.headers["Content-Type"]).toBeUndefined();
+    expect(init.headers.Authorization).toBe("Bearer tok");
+  });
+
+  it("sends Content-Type: application/json when a body is present", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ id: "v1" }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { resolveVideo } = await import("@/lib/api");
+    await resolveVideo("https://youtube.com/watch?v=x");
+
+    const [, init] = fetchMock.mock.calls[0];
+    expect(init.headers["Content-Type"]).toBe("application/json");
+  });
+});
+
+describe("getAppConfig", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  it("fetches /api/config once and caches the result", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({ max_clip_seconds: 240, clip_retention_days: 14 }),
+        { status: 200 },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    vi.resetModules();
+    const api = await import("@/lib/api");
+    const first = await api.getAppConfig();
+    const second = await api.getAppConfig();
+
+    expect(first).toEqual({ max_clip_seconds: 240, clip_retention_days: 14 });
+    expect(second).toBe(first);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe(`${API_URL}/api/config`);
+  });
+
+  it("falls back to the defaults when the API is unreachable, then retries", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue(
+        new Response(
+          JSON.stringify({ max_clip_seconds: 240, clip_retention_days: 14 }),
+          { status: 200 },
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    vi.resetModules();
+    const api = await import("@/lib/api");
+    expect(await api.getAppConfig()).toEqual(api.DEFAULT_APP_CONFIG);
+    // The failure is not cached: the next call reaches the API again.
+    expect((await api.getAppConfig()).max_clip_seconds).toBe(240);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("createClip render_spec wiring", () => {
   afterEach(() => {
     vi.unstubAllGlobals();

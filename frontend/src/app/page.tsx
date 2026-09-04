@@ -3,6 +3,7 @@
 import { useState } from "react";
 
 import { ClipEditor } from "@/components/ClipEditor";
+import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { resolveVideo, type Video } from "@/lib/api";
@@ -57,9 +58,7 @@ export default function Home() {
         </Button>
       </form>
       <div aria-live="polite">
-        {error && (
-          <p className="text-center text-sm text-destructive">{error}</p>
-        )}
+        {error && <Alert variant="error">{error}</Alert>}
       </div>
 
       {loading && (

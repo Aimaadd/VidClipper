@@ -7,6 +7,8 @@ export type { RenderSpec } from "@/lib/render-spec";
 
 export type Platform = "youtube" | "twitch" | "kick";
 export type ClipStatus = "queued" | "processing" | "completed" | "failed";
+/** Coarse progress reported by the worker while a clip is processing. */
+export type ClipPhase = "downloading" | "rendering" | "uploading";
 
 export interface Video {
   id: string;
@@ -27,11 +29,27 @@ export interface Clip {
   end_seconds: number;
   error: string | null;
   clip_url: string | null;
+  /** Poster frame for the finished clip; null until generated/after expiry. */
+  thumbnail_url?: string | null;
+  /** Present while queued/processing when the worker reports progress. */
+  phase?: ClipPhase | null;
   created_at: string;
   video: Video;
   /** Optional: set by the API once lifecycle expiry is tracked server-side. */
   expired?: boolean;
 }
+
+/** Public app configuration served by GET /api/config. */
+export interface AppConfig {
+  max_clip_seconds: number;
+  clip_retention_days: number;
+}
+
+/** Used until /api/config answers, and when it is unreachable (offline/tests). */
+export const DEFAULT_APP_CONFIG: AppConfig = {
+  max_clip_seconds: 300,
+  clip_retention_days: 30,
+};
 
 /** Social platform a clip can be published to. */
 export type PublishTarget = "youtube" | "tiktok" | "x" | "instagram";
@@ -75,7 +93,9 @@ async function request<T>(
   token?: string | null,
 ): Promise<T> {
   const headers: Record<string, string> = {
-    "Content-Type": "application/json",
+    // Only requests with a body carry Content-Type: setting it on GETs turns
+    // them into non-simple CORS requests and forces a preflight per call.
+    ...(init.body != null ? { "Content-Type": "application/json" } : {}),
     ...(init.headers as Record<string, string>),
   };
   if (token) headers["Authorization"] = `Bearer ${token}`;
@@ -94,6 +114,18 @@ async function request<T>(
   // 204 No Content (e.g. DELETE endpoints) has no body to parse.
   if (res.status === 204) return undefined as T;
   return res.json();
+}
+
+// One config fetch per page load, shared by every caller. Failures resolve
+// to the defaults but clear the cache so a later call can retry.
+let appConfigPromise: Promise<AppConfig> | null = null;
+
+export function getAppConfig(): Promise<AppConfig> {
+  appConfigPromise ??= request<AppConfig>("/api/config").catch(() => {
+    appConfigPromise = null;
+    return DEFAULT_APP_CONFIG;
+  });
+  return appConfigPromise;
 }
 
 export function resolveVideo(url: string): Promise<Video> {
