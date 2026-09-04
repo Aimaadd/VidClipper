@@ -3,7 +3,8 @@
 Flow: creator_info/query (mandatory compliance pre-check that the requested
 privacy level is allowed for this creator) -> video/init (declares post_info
 + source_info, returns publish_id and a one-shot upload URL) -> PUT the bytes
--> poll status/fetch until PUBLISH_COMPLETE.
+(one whole-file chunk <=10MB, 10MB Content-Range chunks above that) -> poll
+status/fetch until PUBLISH_COMPLETE.
 
 Note: unaudited API clients are restricted to SELF_ONLY posts on private
 accounts until TikTok's app audit passes. The status fetch also does not
@@ -11,6 +12,7 @@ return a public post URL for unaudited apps, so external_url falls back to
 the creator's profile (or None) with external_id=publish_id.
 """
 
+import math
 import time
 
 import httpx
@@ -24,6 +26,10 @@ VIDEO_INIT_PATH = "/v2/post/publish/video/init/"
 STATUS_FETCH_PATH = "/v2/post/publish/status/fetch/"
 
 MAX_TITLE_CHARS = 2200
+
+# Chunked FILE_UPLOAD: files above this size are PUT in 10MB chunks (each
+# with its own Content-Range); at or below it, one whole-file chunk.
+CHUNK_SIZE_BYTES = 10 * 1024 * 1024
 
 # Bounded polling: a post stuck in processing must eventually return so SQS
 # retry/DLQ semantics stay in charge (60 * 5s = 5 minutes max).
@@ -72,8 +78,13 @@ def _data_or_raise(resp: httpx.Response, *, context: str) -> dict:
 
 def publish(req: PublishRequest) -> PublishResult:
     headers = {"Authorization": f"Bearer {req.access_token}"}
-    video_bytes = req.clip_local_path.read_bytes()
-    video_size = len(video_bytes)
+    video_size = req.clip_local_path.stat().st_size
+    if video_size <= CHUNK_SIZE_BYTES:
+        chunk_size = video_size
+        total_chunk_count = 1
+    else:
+        chunk_size = CHUNK_SIZE_BYTES
+        total_chunk_count = math.ceil(video_size / chunk_size)
     with _client() as client:
         creator_resp = _call(
             client,
@@ -102,14 +113,14 @@ def publish(req: PublishRequest) -> PublishResult:
                     "title": req.caption[:MAX_TITLE_CHARS],
                     "privacy_level": req.privacy,
                 },
-                # Whole file as one chunk (single PUT): TikTok accepts single
-                # chunks up to 64MB and VidClipper clips (<=5min, <=1080p
-                # h264) stay well below that.
+                # <=10MB uploads as one whole-file chunk; larger files are
+                # split into 10MB chunks so big vertical re-encodes clear
+                # TikTok's 64MB single-chunk ceiling.
                 "source_info": {
                     "source": "FILE_UPLOAD",
                     "video_size": video_size,
-                    "chunk_size": video_size,
-                    "total_chunk_count": 1,
+                    "chunk_size": chunk_size,
+                    "total_chunk_count": total_chunk_count,
                 },
             },
         )
@@ -123,17 +134,24 @@ def publish(req: PublishRequest) -> PublishResult:
                 retryable=True,
             )
 
-        _call(
-            client,
-            "PUT",
-            upload_url,
-            context="tiktok video upload",
-            headers={
-                "Content-Type": "video/mp4",
-                "Content-Range": f"bytes 0-{video_size - 1}/{video_size}",
-            },
-            content=video_bytes,
-        )
+        # Sequential per-chunk PUTs, read from disk chunk by chunk so a large
+        # clip is never held in memory whole.
+        with req.clip_local_path.open("rb") as fh:
+            for index in range(total_chunk_count):
+                start = index * chunk_size
+                chunk = fh.read(chunk_size)
+                end = start + len(chunk) - 1
+                _call(
+                    client,
+                    "PUT",
+                    upload_url,
+                    context="tiktok video upload",
+                    headers={
+                        "Content-Type": "video/mp4",
+                        "Content-Range": f"bytes {start}-{end}/{video_size}",
+                    },
+                    content=chunk,
+                )
 
         _wait_for_publish(client, headers, publish_id)
 

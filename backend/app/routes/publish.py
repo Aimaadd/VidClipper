@@ -1,7 +1,12 @@
 """Connections and publish-to-platform endpoints."""
 
+import base64
+import hashlib
+import hmac
+import json
 import logging
 import secrets
+import time
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 
@@ -188,9 +193,11 @@ _IG_AUTH_URL = "https://www.instagram.com/oauth/authorize"
 _IG_TOKEN_URL = "https://api.instagram.com/oauth/access_token"
 _IG_GRAPH = "https://graph.instagram.com"
 _IG_SCOPES = "instagram_business_basic,instagram_business_content_publish"
-# Signed state cookie so the callback can tie the redirect back to the user
-# without server-side session storage.
+# The signed state param below is what ties the callback to the user; this
+# cookie is only a same-site defense-in-depth check (it is not sent on
+# cross-site deployments where the API and frontend are different sites).
 _IG_STATE_COOKIE = "ig_oauth_state"
+_IG_STATE_TTL_SECONDS = 600
 
 
 def _require_ig_config():
@@ -200,10 +207,63 @@ def _require_ig_config():
     return settings
 
 
+# ---- Signed OAuth state (HMAC, no server-side session) ----
+# state = base64url(json{user_id, exp, nonce}) + "." + base64url(HMAC-SHA256).
+# The callback authenticates the user from the signature alone, so the flow
+# survives cross-site deployments where the state cookie is never sent.
+
+
+def _state_key(settings) -> bytes:
+    secret = settings.state_signing_secret or settings.instagram_app_secret
+    return secret.encode()
+
+
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def _b64url_decode(data: str) -> bytes:
+    return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))
+
+
+def make_signed_state(
+    user_id: str, key: bytes, *, ttl_seconds: int = _IG_STATE_TTL_SECONDS
+) -> str:
+    payload = {
+        "user_id": user_id,
+        "exp": int(time.time()) + ttl_seconds,
+        "nonce": secrets.token_urlsafe(8),
+    }
+    body = _b64url(json.dumps(payload, separators=(",", ":")).encode())
+    sig = _b64url(hmac.new(key, body.encode(), hashlib.sha256).digest())
+    return f"{body}.{sig}"
+
+
+def verify_signed_state(state: str, key: bytes) -> str:
+    """Return the user_id from a valid state; 400 on tamper/garbage/expiry."""
+    body, sep, sig = state.rpartition(".")
+    if not sep or not body:
+        raise HTTPException(status_code=400, detail="Invalid OAuth state")
+    expected = _b64url(hmac.new(key, body.encode(), hashlib.sha256).digest())
+    if not hmac.compare_digest(sig, expected):
+        raise HTTPException(status_code=400, detail="Invalid OAuth state")
+    try:
+        payload = json.loads(_b64url_decode(body))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid OAuth state") from exc
+    user_id = payload.get("user_id") if isinstance(payload, dict) else None
+    exp = payload.get("exp") if isinstance(payload, dict) else None
+    if not isinstance(user_id, str) or not isinstance(exp, int):
+        raise HTTPException(status_code=400, detail="Invalid OAuth state")
+    if time.time() > exp:
+        raise HTTPException(status_code=400, detail="OAuth state expired")
+    return user_id
+
+
 @router.get("/connect/instagram")
 def connect_instagram(user: User = Depends(get_current_user)):
     settings = _require_ig_config()
-    state = f"{user.id}:{secrets.token_urlsafe(16)}"
+    state = make_signed_state(user.id, _state_key(settings))
     params = {
         "client_id": settings.instagram_app_id,
         "redirect_uri": settings.instagram_redirect_uri,
@@ -226,9 +286,13 @@ def instagram_callback(
     db: Session = Depends(get_db),
 ):
     settings = _require_ig_config()
-    if request.cookies.get(_IG_STATE_COOKIE) != state:
+    # The signature (not the cookie) authenticates the user: verify + expiry
+    # check, then extract user_id. The cookie is an optional extra check —
+    # enforced when the browser sent it (same-site), never required.
+    user_id = verify_signed_state(state, _state_key(settings))
+    cookie_state = request.cookies.get(_IG_STATE_COOKIE)
+    if cookie_state is not None and cookie_state != state:
         raise HTTPException(status_code=400, detail="Invalid OAuth state")
-    user_id = state.split(":", 1)[0]
     user = db.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=400, detail="Unknown user in state")

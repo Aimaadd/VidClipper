@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
@@ -32,16 +32,57 @@ def _as_utc(value: datetime) -> datetime:
     return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
 
 
-def _is_expired(clip: ClipJob) -> bool:
+def _is_expired_at(
+    status: ClipStatus, completed_at: datetime | None, updated_at: datetime
+) -> bool:
     """The S3 lifecycle rule deletes objects after clip_retention_days; the DB
     is never told, so expiry is derived from the completion timestamp.
     completed_at is authoritative (updated_at moves on any later row touch,
     which would wrongly revive a URL to a deleted object)."""
-    if clip.status != ClipStatus.completed:
+    if status != ClipStatus.completed:
         return False
-    completed = clip.completed_at or clip.updated_at
+    completed = completed_at or updated_at
     retention = timedelta(days=get_settings().clip_retention_days)
     return utcnow() - _as_utc(completed) > retention
+
+
+def _is_expired(clip: ClipJob) -> bool:
+    return _is_expired_at(clip.status, clip.completed_at, clip.updated_at)
+
+
+# Poll-visible state only: the ETag must change exactly when the poll response
+# body would (P2-4). The expired bit is included because expiry flips the body
+# (clip_url nulled) without any row write moving updated_at.
+def _poll_etag(
+    status: ClipStatus,
+    phase: str | None,
+    updated_at: datetime,
+    s3_key: str | None,
+    expired: bool,
+) -> str:
+    stamp = _as_utc(updated_at).timestamp()
+    return f'W/"{status.value}:{phase}:{stamp}:{s3_key}:{int(expired)}"'
+
+
+def _if_none_match_hit(header: str | None, etag: str) -> bool:
+    if not header:
+        return False
+    if header.strip() == "*":
+        return True
+    return etag in (candidate.strip() for candidate in header.split(","))
+
+
+# Columns needed to authorize a poll and compute its ETag — loaded first so a
+# matching If-None-Match returns 304 without touching the video join or
+# serialization (the 95% case on the 2s status poll).
+_POLL_COLUMNS = (
+    ClipJob.user_id,
+    ClipJob.status,
+    ClipJob.phase,
+    ClipJob.updated_at,
+    ClipJob.s3_key,
+    ClipJob.completed_at,
+)
 
 
 def _to_out(clip: ClipJob) -> ClipOut:
@@ -139,34 +180,74 @@ def list_my_clips(
 
 
 @router.get("/share/{slug}", response_model=ClipOut)
-def get_shared_clip(slug: str, db: Session = Depends(get_db)) -> ClipOut:
+def get_shared_clip(
+    slug: str,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> ClipOut:
+    row = db.execute(select(*_POLL_COLUMNS).where(ClipJob.share_slug == slug)).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Clip not found")
+    etag = _poll_etag(
+        row.status,
+        row.phase,
+        row.updated_at,
+        row.s3_key,
+        _is_expired_at(row.status, row.completed_at, row.updated_at),
+    )
+    if _if_none_match_hit(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers={"ETag": etag})
+
     clip = db.scalar(
         select(ClipJob).options(joinedload(ClipJob.video)).where(ClipJob.share_slug == slug)
     )
-    if clip is None:
-        raise HTTPException(status_code=404, detail="Clip not found")
     out = _to_out(clip)
     # Failure detail (even sanitized) is for the creator; the public share
     # audience only learns that the clip does not exist in a usable form.
     if out.error is not None:
         out.error = "This clip could not be created"
+    response.headers["ETag"] = _poll_etag(
+        clip.status, clip.phase, clip.updated_at, clip.s3_key, out.expired
+    )
     return out
 
 
 @router.get("/{clip_id}", response_model=ClipOut)
 def get_clip(
     clip_id: str,
+    request: Request,
+    response: Response,
     db: Session = Depends(get_db),
     user: User | None = Depends(get_current_user_optional),
 ) -> ClipOut:
-    clip = db.scalar(
-        select(ClipJob).options(joinedload(ClipJob.video)).where(ClipJob.id == clip_id)
-    )
-    if clip is None:
+    row = db.execute(select(*_POLL_COLUMNS).where(ClipJob.id == clip_id)).first()
+    if row is None:
         raise HTTPException(status_code=404, detail="Clip not found")
     # Owned clips are visible only to their owner; 404 (not 403) so outsiders
     # cannot confirm a clip id exists. Anonymous clips stay pollable by UUID —
-    # their creator has no credentials to present.
-    if clip.user_id is not None and (user is None or user.id != clip.user_id):
+    # their creator has no credentials to present. Authorization runs BEFORE
+    # the conditional-GET shortcut: a matching ETag must never confirm a
+    # foreign clip id via a 304.
+    if row.user_id is not None and (user is None or user.id != row.user_id):
         raise HTTPException(status_code=404, detail="Clip not found")
-    return _to_out(clip)
+    etag = _poll_etag(
+        row.status,
+        row.phase,
+        row.updated_at,
+        row.s3_key,
+        _is_expired_at(row.status, row.completed_at, row.updated_at),
+    )
+    if _if_none_match_hit(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers={"ETag": etag})
+
+    clip = db.scalar(
+        select(ClipJob).options(joinedload(ClipJob.video)).where(ClipJob.id == clip_id)
+    )
+    out = _to_out(clip)
+    # Recomputed from the fully loaded row so the header always matches the
+    # body even if the job advanced between the two queries.
+    response.headers["ETag"] = _poll_etag(
+        clip.status, clip.phase, clip.updated_at, clip.s3_key, out.expired
+    )
+    return out

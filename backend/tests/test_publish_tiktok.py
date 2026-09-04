@@ -106,6 +106,71 @@ def test_happy_path_full_flow(monkeypatch, req, no_sleep):
     assert no_sleep == [tiktok.STATUS_POLL_INTERVAL_SECONDS]
 
 
+def test_file_over_10mb_uploads_in_10mb_chunks(monkeypatch, tmp_path, no_sleep):
+    chunk = tiktok.CHUNK_SIZE_BYTES  # 10 MiB
+    payload = b"a" * chunk + b"b" * chunk + b"c" * (5 * 1024 * 1024)  # 25 MiB
+    clip = tmp_path / "big-clip.mp4"
+    clip.write_bytes(payload)
+    big_req = PublishRequest(
+        clip_local_path=clip,
+        clip_public_url="https://cdn.test/clips/c1.mp4",
+        title="ignored by tiktok",
+        caption="big clip",
+        privacy="SELF_ONLY",
+        access_token="tt-token",
+    )
+    api = HappyAPI()
+    install(monkeypatch, api)
+
+    result = tiktok.publish(big_req)
+
+    assert result.external_id == "pub123"
+    assert api.calls == ["creator_info", "init", "upload", "upload", "upload", "status"]
+
+    init_body = json.loads(api.requests[1].content)
+    assert init_body["source_info"] == {
+        "source": "FILE_UPLOAD",
+        "video_size": len(payload),
+        "chunk_size": chunk,
+        "total_chunk_count": 3,
+    }
+
+    puts = api.requests[2:5]
+    total = len(payload)
+    assert [p.headers["Content-Range"] for p in puts] == [
+        f"bytes 0-{chunk - 1}/{total}",
+        f"bytes {chunk}-{2 * chunk - 1}/{total}",
+        f"bytes {2 * chunk}-{total - 1}/{total}",
+    ]
+    assert all(p.method == "PUT" for p in puts)
+    assert all(p.headers["Content-Type"] == "video/mp4" for p in puts)
+    # Chunks reassemble to the exact original bytes.
+    assert b"".join(p.content for p in puts) == payload
+
+
+def test_file_at_exactly_10mb_stays_single_chunk(monkeypatch, tmp_path, no_sleep):
+    payload = b"x" * tiktok.CHUNK_SIZE_BYTES
+    clip = tmp_path / "edge-clip.mp4"
+    clip.write_bytes(payload)
+    edge_req = PublishRequest(
+        clip_local_path=clip,
+        clip_public_url="https://cdn.test/clips/c1.mp4",
+        title="ignored by tiktok",
+        caption="edge clip",
+        privacy="SELF_ONLY",
+        access_token="tt-token",
+    )
+    api = HappyAPI()
+    install(monkeypatch, api)
+
+    tiktok.publish(edge_req)
+
+    init_body = json.loads(api.requests[1].content)
+    assert init_body["source_info"]["chunk_size"] == len(payload)
+    assert init_body["source_info"]["total_chunk_count"] == 1
+    assert api.calls.count("upload") == 1
+
+
 def test_no_username_gives_no_external_url(monkeypatch, req, no_sleep):
     api = HappyAPI(username=None)
     install(monkeypatch, api)

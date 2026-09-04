@@ -116,6 +116,16 @@ def _metadata_semaphore() -> threading.Semaphore:
 def fetch_metadata(url: str, timeout: int | None = None) -> dict:
     """Run `yt-dlp --dump-single-json` (metadata only, no download)."""
     settings = get_settings()
+    if settings.fake_media:
+        # E2E test seam (FAKE_MEDIA=1): deterministic metadata, no subprocess.
+        _, source_id = parse_video_url(url)
+        return {
+            "id": source_id,
+            "title": f"Fake Video {source_id}",
+            "duration": 300,
+            "channel": "Fake Channel",
+            "thumbnail": None,
+        }
     if timeout is None:
         timeout = settings.ytdlp_metadata_timeout_seconds
     cmd = [
@@ -202,6 +212,41 @@ def build_frame_download_cmd(url: str, t: float, output_template: str) -> list[s
     ]
 
 
+def build_fake_frame_cmd(output_path: str) -> list[str]:
+    """ffmpeg argv generating one local testsrc2 JPEG (FAKE_MEDIA seam)."""
+    return [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=1280x720:rate=30",
+        "-frames:v",
+        "1",
+        "-q:v",
+        "3",
+        output_path,
+    ]
+
+
+def _fake_frame(timeout: int) -> bytes:
+    """One locally generated JPEG — no yt-dlp, no network (FAKE_MEDIA=1)."""
+    with tempfile.TemporaryDirectory(prefix="vidclipper-frame-") as tmpdir:
+        frame_path = os.path.join(tmpdir, "frame.jpg")
+        cmd = build_fake_frame_cmd(frame_path)
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            raise FrameGrabError("Timed out extracting the preview frame") from exc
+        if proc.returncode != 0 or not os.path.exists(frame_path):
+            raise FrameGrabError("Could not extract a frame at this timestamp")
+        with open(frame_path, "rb") as fh:
+            return fh.read()
+
+
 def build_frame_extract_cmd(input_path: str, output_path: str) -> list[str]:
     """ffmpeg argv extracting one JPEG (<=720p tall) from a media file."""
     return [
@@ -230,12 +275,16 @@ def grab_frame(url: str, t: float, timeout: int | None = None) -> bytes:
     Raises ResolverBusyError (-> 503) or FrameGrabError (-> 422); raw stderr
     goes to logs only, never to callers.
     """
+    settings = get_settings()
     if timeout is None:
-        timeout = get_settings().frame_grab_timeout_seconds
+        timeout = settings.frame_grab_timeout_seconds
     semaphore = _frame_grab_semaphore()
     if not semaphore.acquire(timeout=_FRAME_SEMAPHORE_ACQUIRE_TIMEOUT_SECONDS):
         raise ResolverBusyError("Frame grabber busy, try again shortly")
     try:
+        if settings.fake_media:
+            # ffmpeg still runs (hence inside the semaphore), but locally.
+            return _fake_frame(timeout)
         with tempfile.TemporaryDirectory(prefix="vidclipper-frame-") as tmpdir:
             cmd = build_frame_download_cmd(url, t, os.path.join(tmpdir, "segment.%(ext)s"))
             try:
