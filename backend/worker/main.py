@@ -3,6 +3,7 @@
 import enum
 import json
 import logging
+import re
 import tempfile
 import threading
 import time
@@ -30,7 +31,8 @@ from app.models import (
     PublishTarget,
 )
 from app.rendering import RenderSpec
-from worker.clipper import ClipExtractionError, extract_clip
+from worker import clipper
+from worker.clipper import ClipExtractionError, extract_clip, generate_thumbnail
 from worker.publish import PUBLISHERS, PublishError, PublishRequest
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -72,6 +74,26 @@ RECEIVE_BACKOFF_MAX_SECONDS = 60.0
 
 # Stable grep-able prefix for the one-line-per-job structured summary (P1-8).
 JOB_SUMMARY_PREFIX = "JOB_SUMMARY "
+
+# CloudWatch Embedded Metric Format (P2): the JOB_SUMMARY numeric fields are
+# also emitted as one EMF JSON line so CloudWatch extracts real metrics from
+# the logs — no boto3 PutMetricData calls from the hot path.
+EMF_NAMESPACE = "VidClipper/Jobs"
+# EMF metric name -> (summary key, CloudWatch unit).
+_EMF_METRICS: tuple[tuple[str, str, str], ...] = (
+    ("TotalSeconds", "total_seconds", "Seconds"),
+    ("DownloadSeconds", "download_seconds", "Seconds"),
+    ("ProcessSeconds", "process_seconds", "Seconds"),
+    ("OutputBytes", "output_bytes", "Bytes"),
+)
+
+# Delivery headers (P2-3): clips and thumbnails are content-addressed by job
+# id and never rewritten, so let CloudFront/browsers cache them forever. The
+# attachment disposition makes "Download MP4" actually download — the HTML
+# `download` attribute is ignored cross-origin. Inline <video> playback is
+# driven by the element, not the disposition, and is unaffected.
+CACHE_CONTROL_IMMUTABLE = "public, max-age=31536000, immutable"
+CLIP_CONTENT_DISPOSITION = 'attachment; filename="clip.mp4"'
 
 
 class MessageOutcome(enum.Enum):
@@ -145,9 +167,73 @@ def _set_job_state(clip_job_id: str, status: ClipStatus, error: str | None) -> N
         if clip is not None:
             clip.status = status
             clip.error = error
+            # Coarse progress (P2-8) only exists while a worker owns the job.
+            clip.phase = None
             if status == ClipStatus.failed:
                 clip.completed_at = datetime.now(timezone.utc)
             db.commit()
+
+
+def _set_job_phase(clip_job_id: str, phase: str | None) -> None:
+    """Update the coarse progress phase (P2-8); best-effort, never raises."""
+    try:
+        with SessionLocal() as db:
+            clip = db.get(ClipJob, clip_job_id)
+            if clip is not None:
+                clip.phase = phase
+                db.commit()
+    except Exception:
+        logger.warning("Could not update phase for %s", clip_job_id, exc_info=True)
+
+
+def build_emf_payload(summary: dict) -> dict | None:
+    """JOB_SUMMARY numeric fields as one CloudWatch EMF document (P2).
+
+    Pure formatting — the returned dict serializes to a single JSON log line
+    with the _aws/CloudWatchMetrics envelope; CloudWatch Logs extracts the
+    metrics (namespace VidClipper/Jobs, dimensions Platform and Outcome).
+    Returns None when the summary lacks dimension values or any numbers.
+    """
+    platform = summary.get("platform")
+    outcome = summary.get("outcome")
+    if not platform or not outcome:
+        return None
+    metrics = []
+    values: dict[str, float | int] = {}
+    for metric_name, summary_key, unit in _EMF_METRICS:
+        value = summary.get(summary_key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            metrics.append({"Name": metric_name, "Unit": unit})
+            values[metric_name] = value
+    if not metrics:
+        return None
+    return {
+        "_aws": {
+            "Timestamp": int(time.time() * 1000),
+            "CloudWatchMetrics": [
+                {
+                    "Namespace": EMF_NAMESPACE,
+                    "Dimensions": [["Platform"], ["Outcome"]],
+                    "Metrics": metrics,
+                }
+            ],
+        },
+        "Platform": platform,
+        "Outcome": outcome,
+        **values,
+    }
+
+
+def _emit_emf(summary: dict) -> None:
+    """Print the EMF document as its own stdout line: the CloudWatch agent
+    only extracts metrics from log events that are pure JSON, so it must not
+    go through the human-formatted logger."""
+    try:
+        payload = build_emf_payload(summary)
+        if payload is not None:
+            print(json.dumps(payload), flush=True)
+    except Exception:
+        logger.warning("Failed to emit EMF metrics line", exc_info=True)
 
 
 def process_job(clip_job_id: str, receive_count: int = 1) -> MessageOutcome:
@@ -172,6 +258,9 @@ def process_job(clip_job_id: str, receive_count: int = 1) -> MessageOutcome:
 
         clip.status = ClipStatus.processing
         clip.error = None
+        # Coarse progress (P2-8): a render_spec means most of the wall time
+        # is the vertical render; a passthrough job is dominated by download.
+        clip.phase = "rendering" if clip.render_spec is not None else "downloading"
         if clip.processing_started_at is None:
             clip.processing_started_at = datetime.now(timezone.utc)
         db.commit()
@@ -214,7 +303,12 @@ def process_job(clip_job_id: str, receive_count: int = 1) -> MessageOutcome:
         try:
             with tempfile.TemporaryDirectory(prefix="vidclipper-") as tmp:
                 result = extract_clip(
-                    source_url, start, end, Path(tmp), render_spec=render_spec
+                    source_url,
+                    start,
+                    end,
+                    Path(tmp),
+                    render_spec=render_spec,
+                    platform=platform,
                 )
                 summary["path"] = result.mode
                 summary["transcribed"] = result.transcribed
@@ -222,18 +316,51 @@ def process_job(clip_job_id: str, receive_count: int = 1) -> MessageOutcome:
                 summary["download_seconds"] = round(result.download_seconds, 3)
                 summary["process_seconds"] = round(result.process_seconds, 3)
                 summary["output_bytes"] = result.output_bytes
+                # Best-effort poster frame (P2-7): None on failure, never
+                # fails the job.
+                thumb_path = generate_thumbnail(result.output, Path(tmp))
+                _set_job_phase(clip_job_id, "uploading")
                 s3_key = f"clips/{clip_job_id}.mp4"
                 s3_client().upload_file(
                     str(result.output),
                     settings.s3_bucket,
                     s3_key,
-                    ExtraArgs={"ContentType": "video/mp4"},
+                    ExtraArgs={
+                        "ContentType": "video/mp4",
+                        "CacheControl": CACHE_CONTROL_IMMUTABLE,
+                        "ContentDisposition": CLIP_CONTENT_DISPOSITION,
+                    },
                 )
+                thumb_s3_key = None
+                if thumb_path is not None:
+                    thumb_s3_key = f"clips/{clip_job_id}.jpg"
+                    try:
+                        s3_client().upload_file(
+                            str(thumb_path),
+                            settings.s3_bucket,
+                            thumb_s3_key,
+                            ExtraArgs={
+                                "ContentType": "image/jpeg",
+                                "CacheControl": CACHE_CONTROL_IMMUTABLE,
+                            },
+                        )
+                    except Exception:
+                        logger.warning(
+                            "Thumbnail upload failed for %s; continuing without one",
+                            clip_job_id,
+                            exc_info=True,
+                        )
+                        thumb_s3_key = None
         except ClipExtractionError as exc:
             summary["error_class"] = type(exc).__name__
-            outcome = _handle_extraction_failure(clip_job_id, exc, receive_count)
-            summary["outcome"] = "retry" if outcome is MessageOutcome.RETAIN else "failed"
-            return outcome
+            # A retry is scheduled either by resend (DELETE) or, if the
+            # resend fails, by retaining the message — both are "retry".
+            summary["outcome"] = (
+                "retry"
+                if exc.retryable and receive_count < MAX_RECEIVE_COUNT
+                else "failed"
+            )
+            return _handle_extraction_failure(clip_job_id, exc, receive_count)
         except Exception as exc:
             # Unexpected (S3, DB, bug): recorded in the summary, then
             # propagated so run_forever leaves the message for redrive/DLQ.
@@ -246,6 +373,8 @@ def process_job(clip_job_id: str, receive_count: int = 1) -> MessageOutcome:
             if clip is not None:
                 clip.status = ClipStatus.completed
                 clip.s3_key = s3_key
+                clip.thumb_s3_key = thumb_s3_key
+                clip.phase = None
                 clip.completed_at = datetime.now(timezone.utc)
                 db.commit()
         summary["outcome"] = "completed"
@@ -256,24 +385,51 @@ def process_job(clip_job_id: str, receive_count: int = 1) -> MessageOutcome:
     finally:
         summary["total_seconds"] = round(time.monotonic() - job_started, 3)
         logger.info("%s%s", JOB_SUMMARY_PREFIX, json.dumps(summary))
+        _emit_emf(summary)
+
+
+def _resend_for_retry(body: dict) -> bool:
+    """Queue-age alarm fix: on a retryable failure below the attempt cap, a
+    FRESH message (explicit ``attempt`` counter in the body) is sent and the
+    old one deleted, instead of retaining the old message — a retained
+    message ages invisibly for up to the 900s visibility timeout and trips
+    the ApproximateAgeOfOldestMessage alarm.
+
+    Returns False when the send fails; the caller then falls back to
+    retaining the original message (at-least-once is preserved either way).
+    """
+    settings = get_settings()
+    try:
+        sqs_client().send_message(
+            QueueUrl=settings.sqs_queue_url,
+            MessageBody=json.dumps(body),
+        )
+    except Exception:
+        logger.exception(
+            "Retry resend failed for %s; retaining the original message", body
+        )
+        return False
+    return True
 
 
 def _handle_extraction_failure(
-    clip_job_id: str, exc: ClipExtractionError, receive_count: int
+    clip_job_id: str, exc: ClipExtractionError, attempt: int
 ) -> MessageOutcome:
     logger.error(
         "Clip job %s failed (retryable=%s, attempt %d/%d): %s\nstderr tail:\n%s",
         clip_job_id,
         exc.retryable,
-        receive_count,
+        attempt,
         MAX_RECEIVE_COUNT,
         exc,
         exc.stderr_tail,
     )
-    if exc.retryable and receive_count < MAX_RECEIVE_COUNT:
-        # Back to queued and keep the message: the visibility timeout will
-        # redeliver it with a higher ApproximateReceiveCount.
+    if exc.retryable and attempt < MAX_RECEIVE_COUNT:
+        # Back to queued; resend a fresh message carrying attempt+1 and
+        # delete the old one (see _resend_for_retry).
         _set_job_state(clip_job_id, ClipStatus.queued, str(exc))
+        if _resend_for_retry({"clip_job_id": clip_job_id, "attempt": attempt + 1}):
+            return MessageOutcome.DELETE
         return MessageOutcome.RETAIN
     _set_job_state(clip_job_id, ClipStatus.failed, str(exc))
     return MessageOutcome.DELETE
@@ -305,18 +461,22 @@ def _set_publish_state(
 
 
 def _handle_publish_failure(
-    publish_job_id: str, exc: PublishError, receive_count: int
+    publish_job_id: str, exc: PublishError, attempt: int
 ) -> MessageOutcome:
     logger.error(
         "Publish job %s failed (retryable=%s, attempt %d/%d): %s",
         publish_job_id,
         exc.retryable,
-        receive_count,
+        attempt,
         MAX_RECEIVE_COUNT,
         exc,
     )
-    if exc.retryable and receive_count < MAX_RECEIVE_COUNT:
+    if exc.retryable and attempt < MAX_RECEIVE_COUNT:
         _set_publish_state(publish_job_id, ClipStatus.queued, exc.user_message)
+        if _resend_for_retry(
+            {"kind": "publish", "publish_job_id": publish_job_id, "attempt": attempt + 1}
+        ):
+            return MessageOutcome.DELETE
         return MessageOutcome.RETAIN
     _set_publish_state(publish_job_id, ClipStatus.failed, exc.user_message)
     return MessageOutcome.DELETE
@@ -418,9 +578,12 @@ def process_publish_job(publish_job_id: str, receive_count: int = 1) -> MessageO
                 result = PUBLISHERS[target](req)
         except PublishError as exc:
             summary["error_class"] = type(exc).__name__
-            outcome = _handle_publish_failure(publish_job_id, exc, receive_count)
-            summary["outcome"] = "retry" if outcome is MessageOutcome.RETAIN else "failed"
-            return outcome
+            summary["outcome"] = (
+                "retry"
+                if exc.retryable and receive_count < MAX_RECEIVE_COUNT
+                else "failed"
+            )
+            return _handle_publish_failure(publish_job_id, exc, receive_count)
         except Exception as exc:
             summary["error_class"] = type(exc).__name__
             summary["outcome"] = "crashed"
@@ -478,6 +641,7 @@ def run_reconciliation_sweep() -> None:
         for job in stale_processing:
             job.status = ClipStatus.failed
             job.error = "Processing timed out"
+            job.phase = None
             job.completed_at = now
             logger.warning("Sweep: failed stale processing job %s", job.id)
 
@@ -527,9 +691,31 @@ def _maybe_sweep(last_sweep_monotonic: float | None) -> float:
     return now
 
 
+def warn_if_ass_filter_missing() -> None:
+    """Startup probe: captioned vertical renders burn subtitles through
+    ffmpeg's `ass` filter (libass). A build without it fails every captioned
+    job at render time — warn loudly at startup instead. Never crashes."""
+    try:
+        returncode, stdout, _ = clipper._run_process(
+            ["ffmpeg", "-hide_banner", "-filters"], timeout=30
+        )
+    except Exception:
+        logger.warning(
+            "Could not probe ffmpeg filters for libass support", exc_info=True
+        )
+        return
+    # Filter listing lines look like " T.. ass   V->V   Render ASS subtitles".
+    if returncode != 0 or not re.search(r"^\s*\S+\s+ass\s+", stdout, re.MULTILINE):
+        logger.warning(
+            "ffmpeg is missing the 'ass' filter (libass): caption burn-in "
+            "will fail for every captioned render"
+        )
+
+
 def run_forever() -> None:
     settings = get_settings()
     sqs = sqs_client()
+    warn_if_ass_filter_missing()
     logger.info("Worker started, polling %s", settings.sqs_queue_url)
     last_sweep: float | None = None
     receive_backoff = RECEIVE_BACKOFF_INITIAL_SECONDS
@@ -559,15 +745,20 @@ def run_forever() -> None:
             heartbeat.start()
             try:
                 body = json.loads(message["Body"])
+                # Retry resends carry an explicit attempt counter in the body
+                # (each resend is a fresh message, so its receive count
+                # restarts at 1); messages predating the counter fall back to
+                # ApproximateReceiveCount.
                 receive_count = int(
                     message.get("Attributes", {}).get("ApproximateReceiveCount", "1")
                 )
+                attempt = int(body.get("attempt", receive_count))
                 # Messages without a "kind" are clip jobs (predate the
                 # discriminator); "publish" routes to the platform dispatcher.
                 if body.get("kind") == "publish":
-                    outcome = process_publish_job(body["publish_job_id"], receive_count)
+                    outcome = process_publish_job(body["publish_job_id"], attempt)
                 else:
-                    outcome = process_job(body["clip_job_id"], receive_count)
+                    outcome = process_job(body["clip_job_id"], attempt)
             except Exception:
                 logger.exception("Unexpected error processing message; leaving for retry/DLQ")
                 continue

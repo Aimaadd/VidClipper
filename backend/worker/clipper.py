@@ -4,26 +4,45 @@ yt-dlp's --download-sections fetches only the HLS/DASH segments covering the
 requested range. All sectioned downloads go through yt-dlp's internal ffmpeg
 downloader, which supports two modes:
 
-Copy path (default, P0-8 step 2)
+Copy path (default, P0-8 step 2 + P2 end-trim precision)
     Without --force-keyframes-at-cuts, ffmpeg stream-copies the section:
     near-zero CPU, no generational quality loss. The input-side seek lands on
     the keyframe *before* the requested start, shifting the effective window
-    back by up to one GOP. We therefore pad the section end by
-    SECTION_END_PAD so the requested end is always downloaded, then remux the
-    padded section locally with faststart. The padding is intentionally NOT
-    trimmed off: the keyframe shift is unknowable after the remux resets
-    timestamps, so trimming to the requested duration would cut up to a GOP
-    off the requested ENDING.
+    back by up to one GOP, so we pad the section end by SECTION_END_PAD to
+    guarantee the requested end is always downloaded.
 
-    Residual imprecision: the delivered clip starts up to one GOP (typically
-    1-6s) before the requested start and runs up to SECTION_END_PAD past the
-    requested end — it always CONTAINS the full requested range. Frame-
-    accurate cuts require the re-encode path.
+    The download passes `-copyts` to the output side of ffmpeg so the section
+    file preserves ABSOLUTE source timestamps: ffprobe's container start_time
+    is then the actual keyframe position K the seek landed on. The final
+    local remux (which resets timestamps — no copyts — and adds faststart)
+    trims the section with `-t (requested_end - K)`: the input starts at K,
+    so keeping (end - K) seconds ends the file exactly at the requested end.
+    The start remains up to one GOP early by design.
 
-Re-encode path (fallback)
+    If K cannot be probed or looks implausible (some sources remux through an
+    intermediate container that resets timestamps), the remux falls back to
+    delivering the whole padded window untrimmed — the pre-trim behavior:
+    the clip then runs up to SECTION_END_PAD past the requested end but
+    always CONTAINS the full requested range.
+
+Local transcode path (codec-gate fallback)
+    When the copied section carries non-MP4-native codecs, the ALREADY-
+    DOWNLOADED padded section is transcoded locally (libx264 veryfast/crf 23
+    + aac + faststart), trimmed with the same (end - K) math. No second
+    network download. Only when the local transcode itself fails do we fall
+    back to the network re-encode path below.
+
+Re-encode path (last-resort fallback)
     --force-keyframes-at-cuts makes ffmpeg re-encode at the cut points, so
-    clips start and end frame-accurately at the cost of a full transcode.
-    Used when the copy path fails or produces non-MP4-native codecs.
+    clips start and end frame-accurately at the cost of a full transcode and
+    a second download. Used when the copy download fails retryably or the
+    local transcode of a copy download fails.
+
+Fake media path (settings.fake_media, E2E seam)
+    Skips yt-dlp entirely and synthesizes a deterministic local clip with
+    ffmpeg lavfi (testsrc2 + sine), then runs the same validation flow.
+    render_spec is honored: the render pipeline consumes the fake source
+    like a downloaded one. NEVER enabled in production.
 
 Vertical render path (render_spec present)
     A RenderSpec always means a 1080x1920 re-encode, so stream copy is never
@@ -61,6 +80,12 @@ SECTION_END_PAD = 10.0
 # fall short when the padded end runs past the source's end.
 GOP_TOLERANCE_SECONDS = 6.0
 
+# After the end-trim, the delivered duration is requested + (start - K) where
+# K is the start keyframe: at most one GOP over, and only marginally under
+# (packet rounding). Trimming is only attempted when the computed shift fits
+# these bounds; otherwise the untrimmed padded window is delivered.
+TRIM_UNDER_TOLERANCE_SECONDS = 0.5
+
 # Duration tolerance on the re-encode path (frame-accurate cuts).
 DURATION_TOLERANCE_SECONDS = 2.0
 
@@ -73,14 +98,26 @@ MIN_FREE_DISK_BYTES = 3 * 1024**3  # refuse to start a job below this
 KILL_GRACE_SECONDS = 10.0
 TRIM_TIMEOUT_SECONDS = 120
 PROBE_TIMEOUT_SECONDS = 60
+# Local transcode of an already-downloaded section (codec-gate fallback):
+# CPU-bound x264 veryfast of <= 5min+pad of video on a small task.
+LOCAL_TRANSCODE_TIMEOUT_SECONDS = 600
+THUMBNAIL_TIMEOUT_SECONDS = 30
+FAKE_MEDIA_TIMEOUT_SECONDS = 120
+
+# Fake media seam: cap the synthesized clip so E2E runs stay fast.
+FAKE_MEDIA_MAX_SECONDS = 10.0
 
 # Input-side ffmpeg args (P1-4): retry dropped HTTP(S) connections instead of
 # failing the whole job on a single reset mid-segment.
 FFMPEG_INPUT_ARGS = "ffmpeg_i:-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
-# Output-side ffmpeg args. +faststart moves the moov atom to the front so
-# clips are streamable before full download. The veryfast preset only matters
-# when ffmpeg actually encodes (re-encode path); it is inert under -c copy.
-FFMPEG_OUTPUT_ARGS_COPY = "ffmpeg_o:-movflags +faststart"
+# Output-side ffmpeg args.
+# Copy download: -copyts preserves ABSOLUTE source timestamps in the section
+# file so the container start_time reveals the keyframe position K the seek
+# landed on (the end-trim math needs it). faststart is deliberately NOT set
+# here — the final local remux resets timestamps and adds faststart.
+FFMPEG_OUTPUT_ARGS_COPY = "ffmpeg_o:-copyts"
+# Re-encode download: +faststart moves the moov atom to the front so clips
+# are streamable before full download; veryfast bounds the encode cost.
 FFMPEG_OUTPUT_ARGS_REENCODE = "ffmpeg_o:-preset veryfast -movflags +faststart"
 
 # Copy path format selection: first choice hard-requires MP4-native codecs
@@ -92,6 +129,12 @@ COPY_FORMAT = (
     "bv*[vcodec^=avc1][height<=1080]+ba[acodec^=mp4a]"
     "/bv*[height<=1080]+ba/b[height<=1080]/b"
 )
+# Muxed-HLS providers (Twitch/Kick): every rendition already carries audio,
+# so prefer the muxed variant outright — a bv*+ba selection would fetch the
+# audio-only rendition a second time for bytes we already have (P2-9).
+MUXED_COPY_FORMAT = "b[height<=1080]/bv*[height<=1080]+ba/b"
+# Platforms whose HLS renditions are muxed (video+audio in one stream).
+MUXED_HLS_PLATFORMS = frozenset({"twitch", "kick"})
 # -S biases yt-dlp's sort inside each -f alternative: cap resolution at 1080,
 # then prefer h264 video and aac audio. This steers even the relaxed fallback
 # alternatives toward copyable codecs (e.g. picks avc1 over vp9 when YouTube
@@ -151,8 +194,22 @@ class ClipExtractionError(RuntimeError):
 
 
 class _CopyPathUnsuitable(Exception):
-    """Internal: the copy path succeeded but its output cannot be delivered
-    as-is (non-MP4-native codecs); the caller must re-encode instead."""
+    """Internal: the copy download succeeded but its output cannot be
+    delivered as-is (non-MP4-native codecs). Carries the downloaded section
+    so the caller can transcode it locally instead of re-downloading."""
+
+    def __init__(
+        self,
+        reason: str,
+        *,
+        section: Path,
+        trim_seconds: float | None,
+        download_seconds: float,
+    ):
+        super().__init__(reason)
+        self.section = section
+        self.trim_seconds = trim_seconds
+        self.download_seconds = download_seconds
 
 
 @dataclass
@@ -160,7 +217,7 @@ class ExtractionResult:
     """What extract_clip produced, plus the fields the job summary logs."""
 
     output: Path
-    mode: str  # "copy" | "reencode" | "vertical"
+    mode: str  # "copy" | "transcode" | "reencode" | "vertical" | "fake"
     download_seconds: float
     process_seconds: float
     output_bytes: int
@@ -179,6 +236,10 @@ class _ProbeInfo:
     # Dimensions of the first video stream; None when ffprobe omits them.
     width: int | None = None
     height: int | None = None
+    # Container start_time; under -copyts this is the absolute source
+    # timestamp of the first packet (the keyframe position K). None when
+    # ffprobe omits it or it fails to parse.
+    start_time: float | None = None
 
 
 def classify_extraction_error(stderr: str) -> tuple[bool, str]:
@@ -292,10 +353,16 @@ def _probe_output(path: Path) -> _ProbeInfo:
     except json.JSONDecodeError as exc:
         raise ClipExtractionError("Produced clip is not readable", retryable=True) from exc
     streams = payload.get("streams", [])
+    fmt = payload.get("format", {})
     try:
-        duration = float(payload.get("format", {}).get("duration", 0.0))
+        duration = float(fmt.get("duration", 0.0))
     except (TypeError, ValueError):
         duration = 0.0
+    start_time: float | None
+    try:
+        start_time = float(fmt["start_time"])
+    except (KeyError, TypeError, ValueError):
+        start_time = None
     video_streams = [s for s in streams if s.get("codec_type") == "video"]
     first_video = video_streams[0] if video_streams else {}
     return _ProbeInfo(
@@ -307,6 +374,7 @@ def _probe_output(path: Path) -> _ProbeInfo:
         size_bytes=path.stat().st_size,
         width=first_video.get("width"),
         height=first_video.get("height"),
+        start_time=start_time,
     )
 
 
@@ -360,18 +428,26 @@ def extract_clip(
     output_dir: Path,
     timeout: int = 600,
     render_spec: RenderSpec | None = None,
+    platform: str | None = None,
 ) -> ExtractionResult:
     """Download only [start, end] of the source video and return the result.
 
     With no render_spec: tries the stream-copy path first (fast, no quality
-    loss, start may be up to one GOP early); falls back once to the precise
-    re-encode path when the copy path fails retryably or yields non-MP4-native
-    codecs. Permanent failures (video gone, oversized output) are raised
-    immediately.
+    loss, start may be up to one GOP early, end trimmed to the requested
+    end); a codec miss transcodes the already-downloaded section locally; the
+    network re-encode path is the last resort. Permanent failures (video
+    gone, oversized output) are raised immediately.
 
     With a render_spec: always downloads real frames (frame-accurate section,
     never stream copy) and produces a 1080x1920 vertical render, optionally
     with burned-in captions.
+
+    ``platform`` (clip.video.platform) picks the copy-path format selector:
+    muxed-HLS providers (Twitch/Kick) prefer the muxed variant to avoid
+    double-fetching audio. None falls back to the YouTube-style selector.
+
+    With settings.fake_media: no yt-dlp at all — a deterministic lavfi clip
+    is synthesized locally and follows the same validation flow.
     """
     free_bytes = shutil.disk_usage(output_dir).free
     if free_bytes < MIN_FREE_DISK_BYTES:
@@ -383,20 +459,77 @@ def extract_clip(
         # land on a healthy one.
         raise ClipExtractionError("Worker is out of disk space", retryable=True)
 
+    fake = get_settings().fake_media
+
     if render_spec is not None:
         return _extract_vertical(
-            source_url, start_seconds, end_seconds, output_dir, timeout, render_spec
+            source_url, start_seconds, end_seconds, output_dir, timeout, render_spec,
+            fake=fake,
         )
 
+    if fake:
+        return _extract_fake(start_seconds, end_seconds, output_dir)
+
     try:
-        return _extract_copy(source_url, start_seconds, end_seconds, output_dir, timeout)
+        return _extract_copy(
+            source_url, start_seconds, end_seconds, output_dir, timeout, platform
+        )
     except _CopyPathUnsuitable as exc:
-        logger.info("Copy path unsuitable (%s); re-encoding", exc)
+        logger.info(
+            "Copy path unsuitable (%s); transcoding the downloaded section locally", exc
+        )
+        try:
+            return _transcode_section(
+                exc.section,
+                exc.trim_seconds,
+                output_dir,
+                end_seconds - start_seconds,
+                exc.download_seconds,
+            )
+        except ClipExtractionError as transcode_exc:
+            if not transcode_exc.retryable:
+                raise
+            logger.warning(
+                "Local transcode failed (%s); falling back to network re-encode",
+                transcode_exc,
+            )
     except ClipExtractionError as exc:
         if not exc.retryable:
             raise
         logger.warning("Copy path failed (%s); retrying once with re-encode", exc)
     return _extract_reencode(source_url, start_seconds, end_seconds, output_dir, timeout)
+
+
+def _copy_format_for(platform: str | None) -> str:
+    if platform in MUXED_HLS_PLATFORMS:
+        return MUXED_COPY_FORMAT
+    return COPY_FORMAT
+
+
+def _copy_trim_seconds(
+    start_seconds: float, end_seconds: float, section_start_time: float | None
+) -> float | None:
+    """`-t` value that makes the copied section end at the requested end.
+
+    The section was downloaded with -copyts, so its container start_time is
+    the absolute keyframe position K the input seek landed on (0..1 GOP
+    before the requested start). Keeping (requested_end - K) seconds from an
+    input that starts at K ends the output exactly at the requested end.
+
+    Returns None (deliver the padded window untrimmed) when K is missing or
+    implausible: a start_time after the requested start, or one so far ahead
+    of it that timestamps were evidently reset (e.g. an intermediate remux),
+    would make the trim cut the requested ending or blow the duration gate.
+    """
+    if section_start_time is None:
+        return None
+    shift = start_seconds - section_start_time  # keyframe shift, ideally 0..1 GOP
+    if not (-TRIM_UNDER_TOLERANCE_SECONDS <= shift <= GOP_TOLERANCE_SECONDS):
+        return None
+    trim = end_seconds - section_start_time
+    if trim <= 0:
+        return None
+    return trim
 
 
 def _extract_copy(
@@ -405,17 +538,18 @@ def _extract_copy(
     end_seconds: float,
     output_dir: Path,
     timeout: int,
+    platform: str | None = None,
 ) -> ExtractionResult:
     requested = end_seconds - start_seconds
     # Pad the end so the GOP-shifted window still contains the requested end;
-    # the padding stays in the delivered clip (see module docstring).
+    # the final remux trims it back to the requested end (see docstring).
     section = f"*{start_seconds:.3f}-{end_seconds + SECTION_END_PAD:.3f}"
     cmd = [
         "yt-dlp",
         "--no-playlist",
         "--no-warnings",
         "--download-sections", section,
-        "-f", COPY_FORMAT,
+        "-f", _copy_format_for(platform),
         "-S", FORMAT_SORT,
         "--merge-output-format", "mp4",
         "--remux-video", "mp4",
@@ -437,23 +571,96 @@ def _extract_copy(
         under_tolerance=GOP_TOLERANCE_SECONDS,
         over_tolerance=SECTION_END_PAD + GOP_TOLERANCE_SECONDS,
     )
+    trim_seconds = _copy_trim_seconds(start_seconds, end_seconds, info.start_time)
+    if trim_seconds is None:
+        logger.warning(
+            "Section start_time unusable (start_time=%s); delivering the padded "
+            "window untrimmed",
+            info.start_time,
+        )
     if not (
         set(info.video_codecs) <= MP4_SAFE_VIDEO_CODECS
         and set(info.audio_codecs) <= MP4_SAFE_AUDIO_CODECS
     ):
         raise _CopyPathUnsuitable(
-            f"codecs video={info.video_codecs} audio={info.audio_codecs}"
+            f"codecs video={info.video_codecs} audio={info.audio_codecs}",
+            section=downloaded,
+            trim_seconds=trim_seconds,
+            download_seconds=download_seconds,
         )
-    output = _remux_faststart(downloaded, output_dir / "clip.mp4")
-    _validate_output(
+    output = _remux_faststart(downloaded, output_dir / "clip.mp4", trim_seconds)
+    _validate_trimmed_output(output, requested, trim_seconds)
+    return ExtractionResult(
+        output=output,
+        mode="copy",
+        download_seconds=download_seconds,
+        process_seconds=time.monotonic() - process_started,
+        output_bytes=output.stat().st_size,
+    )
+
+
+def _validate_trimmed_output(
+    output: Path, requested: float, trim_seconds: float | None
+) -> _ProbeInfo:
+    """Duration gate for the copy/local-transcode outputs.
+
+    Trimmed: the clip ends at the requested end and starts <= 1 GOP early,
+    so duration must sit in [requested - 0.5s, requested + GOP tolerance].
+    Untrimmed fallback: the whole padded window is delivered (pre-trim
+    behavior), so the wide pre-existing tolerance applies.
+    """
+    if trim_seconds is not None:
+        return _validate_output(
+            output,
+            requested,
+            under_tolerance=TRIM_UNDER_TOLERANCE_SECONDS,
+            over_tolerance=GOP_TOLERANCE_SECONDS,
+        )
+    return _validate_output(
         output,
         requested,
         under_tolerance=GOP_TOLERANCE_SECONDS,
         over_tolerance=SECTION_END_PAD + GOP_TOLERANCE_SECONDS,
     )
+
+
+def _transcode_section(
+    section: Path,
+    trim_seconds: float | None,
+    output_dir: Path,
+    requested: float,
+    download_seconds: float,
+) -> ExtractionResult:
+    """Codec-gate fallback: transcode the already-downloaded padded section
+    locally instead of re-downloading it through the network re-encode path.
+    Same trim math as the copy remux; halves bandwidth/latency on codec
+    misses (P2)."""
+    process_started = time.monotonic()
+    output = output_dir / "clip.mp4"
+    cmd = ["ffmpeg", "-y", "-i", str(section)]
+    if trim_seconds is not None:
+        cmd += ["-t", f"{trim_seconds:.3f}"]
+    cmd += [
+        "-c:v", "libx264",
+        "-preset", "veryfast",
+        "-crf", "23",
+        "-c:a", "aac",
+        "-movflags", "+faststart",
+        str(output),
+    ]
+    try:
+        returncode, _, stderr = _run_process(cmd, timeout=LOCAL_TRANSCODE_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired as exc:
+        raise ClipExtractionError("Local transcode timed out", retryable=True) from exc
+    if returncode != 0 or not output.exists():
+        tail = "\n".join(stderr.strip().splitlines()[-5:])
+        raise ClipExtractionError(
+            "Local transcode failed", retryable=True, stderr_tail=tail
+        )
+    _validate_trimmed_output(output, requested, trim_seconds)
     return ExtractionResult(
         output=output,
-        mode="copy",
+        mode="transcode",
         download_seconds=download_seconds,
         process_seconds=time.monotonic() - process_started,
         output_bytes=output.stat().st_size,
@@ -535,12 +742,24 @@ def _extract_vertical(
     output_dir: Path,
     timeout: int,
     spec: RenderSpec,
+    fake: bool = False,
 ) -> ExtractionResult:
-    """Vertical 1080x1920 render: frame download -> captions -> one encode."""
+    """Vertical 1080x1920 render: frame download -> captions -> one encode.
+
+    In fake mode the downloaded section is replaced by a synthesized lavfi
+    source; the render pipeline consumes it exactly like a real download.
+    """
     requested = end_seconds - start_seconds
-    source, download_seconds = _download_section_frames(
-        source_url, start_seconds, end_seconds, output_dir, timeout, stem="source"
-    )
+    if fake:
+        source = output_dir / "source.mp4"
+        requested = min(requested, FAKE_MEDIA_MAX_SECONDS)
+        started = time.monotonic()
+        _generate_fake_media(requested, source)
+        download_seconds = time.monotonic() - started
+    else:
+        source, download_seconds = _download_section_frames(
+            source_url, start_seconds, end_seconds, output_dir, timeout, stem="source"
+        )
 
     process_started = time.monotonic()
     info = _validate_output(
@@ -609,22 +828,27 @@ def _extract_vertical(
     )
 
 
-def _remux_faststart(source: Path, target: Path) -> Path:
-    """Remux the copied section as-is with faststart for progressive playback.
+def _remux_faststart(
+    source: Path, target: Path, trim_seconds: float | None = None
+) -> Path:
+    """Final copy-path pass: stream-copy remux with faststart, trimming the
+    padded section so it ends at the requested end.
 
-    We deliberately do NOT trim the section to the requested duration: the
-    copied download starts at the keyframe at-or-before the requested start
-    (a shift of 0..1 GOP), so cutting the first `requested` seconds would
-    drop up to a GOP of the requested ENDING — usually the payoff of the
-    clip. Instead the delivered clip keeps the full padded window: it always
-    contains the entire requested range, at the cost of starting up to one
-    GOP early and running up to SECTION_END_PAD long. Frame-accurate cuts
-    remain the re-encode path's job.
+    The section was downloaded with -copyts (absolute timestamps starting at
+    the keyframe position K); ``trim_seconds`` is (requested_end - K), so
+    `-t` cuts the file exactly at the requested end while the start stays up
+    to one GOP early. This pass runs WITHOUT copyts, so ffmpeg resets
+    timestamps to start near zero — players never see the absolute offsets.
+
+    trim_seconds=None is the fallback for sources whose section start_time
+    could not be probed: the whole padded window is delivered untrimmed
+    (pre-trim behavior; always contains the requested range, runs up to
+    SECTION_END_PAD long).
     """
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-i", str(source),
+    cmd = ["ffmpeg", "-y", "-i", str(source)]
+    if trim_seconds is not None:
+        cmd += ["-t", f"{trim_seconds:.3f}"]
+    cmd += [
         "-c", "copy",
         "-movflags", "+faststart",
         str(target),
@@ -637,6 +861,106 @@ def _remux_faststart(source: Path, target: Path) -> Path:
         tail = "\n".join(stderr.strip().splitlines()[-5:])
         raise ClipExtractionError("Failed to remux clip", retryable=True, stderr_tail=tail)
     return target
+
+
+# ---------------------------------------------------------------------------
+# Fake media seam (settings.fake_media, E2E)
+# ---------------------------------------------------------------------------
+
+
+def _generate_fake_media(duration: float, output: Path) -> None:
+    """Synthesize a deterministic h264/aac test clip with ffmpeg lavfi."""
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30",
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100",
+        "-t", f"{duration:.3f}",
+        "-c:v", "libx264",
+        "-preset", "veryfast",
+        "-pix_fmt", "yuv420p",
+        "-c:a", "aac",
+        "-movflags", "+faststart",
+        str(output),
+    ]
+    try:
+        returncode, _, stderr = _run_process(cmd, timeout=FAKE_MEDIA_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired as exc:
+        raise ClipExtractionError("Fake media generation timed out", retryable=True) from exc
+    if returncode != 0 or not output.exists():
+        tail = "\n".join(stderr.strip().splitlines()[-5:])
+        raise ClipExtractionError(
+            "Fake media generation failed", retryable=True, stderr_tail=tail
+        )
+
+
+def _extract_fake(
+    start_seconds: float, end_seconds: float, output_dir: Path
+) -> ExtractionResult:
+    """settings.fake_media passthrough path: no yt-dlp, same validation."""
+    duration = min(end_seconds - start_seconds, FAKE_MEDIA_MAX_SECONDS)
+    started = time.monotonic()
+    output = output_dir / "clip.mp4"
+    _generate_fake_media(duration, output)
+    generate_seconds = time.monotonic() - started
+
+    process_started = time.monotonic()
+    _validate_output(
+        output,
+        duration,
+        under_tolerance=DURATION_TOLERANCE_SECONDS,
+        over_tolerance=DURATION_TOLERANCE_SECONDS,
+    )
+    return ExtractionResult(
+        output=output,
+        mode="fake",
+        download_seconds=generate_seconds,
+        process_seconds=time.monotonic() - process_started,
+        output_bytes=output.stat().st_size,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Thumbnails (P2-7)
+# ---------------------------------------------------------------------------
+
+
+def generate_thumbnail(clip_path: Path, output_dir: Path) -> Path | None:
+    """Poster frame for a finished clip (640px-wide JPEG at t=0.5s).
+
+    Best-effort: any failure (timeout, no frame at 0.5s, broken clip) logs a
+    warning and returns None — a missing thumbnail must never fail the job.
+    """
+    thumb = output_dir / "thumb.jpg"
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-ss", "0.5",
+        "-i", str(clip_path),
+        "-frames:v", "1",
+        "-vf", "scale=640:-2",
+        "-q:v", "3",
+        str(thumb),
+    ]
+    try:
+        returncode, _, stderr = _run_process(cmd, timeout=THUMBNAIL_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        logger.warning("Thumbnail generation timed out; continuing without a poster")
+        return None
+    except Exception:
+        logger.warning(
+            "Thumbnail generation errored; continuing without a poster", exc_info=True
+        )
+        return None
+    if returncode != 0 or not thumb.exists() or thumb.stat().st_size == 0:
+        tail = "\n".join(stderr.strip().splitlines()[-3:]) if stderr else ""
+        logger.warning(
+            "Thumbnail generation failed (rc=%s); continuing without a poster\n%s",
+            returncode,
+            tail,
+        )
+        return None
+    return thumb
 
 
 def _locate_output(output_dir: Path, stem: str) -> Path:

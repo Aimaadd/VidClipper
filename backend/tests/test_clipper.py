@@ -21,16 +21,27 @@ REQUESTED = END - START  # 34.75
 PADDED_SECTION = f"*{START:.3f}-{END + clipper.SECTION_END_PAD:.3f}"  # *12.500-57.250
 UNPADDED_SECTION = f"*{START:.3f}-{END:.3f}"
 
+# Keyframe position the copy download's input seek "landed on" in these
+# tests: one (fractional) GOP before the requested start. With -copyts the
+# section file's container start_time reveals it, and the final remux trims
+# the file to end at the requested end: -t (END - K).
+K = 8.9
+TRIM = END - K  # 38.35
+SECTION_DURATION = END + clipper.SECTION_END_PAD - K  # padded window length
+
 
 # ---------------------------------------------------------------------------
 # Fakes and fixtures
 # ---------------------------------------------------------------------------
 
 
-def probe_json(duration, video=("h264",), audio=("aac",)) -> str:
+def probe_json(duration, video=("h264",), audio=("aac",), start_time=None) -> str:
     streams = [{"codec_type": "video", "codec_name": c} for c in video]
     streams += [{"codec_type": "audio", "codec_name": c} for c in audio]
-    return json.dumps({"streams": streams, "format": {"duration": f"{duration:.3f}"}})
+    fmt = {"duration": f"{duration:.3f}"}
+    if start_time is not None:
+        fmt["start_time"] = f"{start_time:.6f}"
+    return json.dumps({"streams": streams, "format": fmt})
 
 
 class FakeRunner:
@@ -95,10 +106,11 @@ def runner(monkeypatch):
 
 
 def copy_success_probes(runner):
-    """Probe payloads for a clean copy-path run: padded download, then trim."""
+    """Probe payloads for a clean copy-path run: padded section (absolute
+    timestamps -> start_time=K), then the trimmed output ending at END."""
     runner.probe_payloads = [
-        probe_json(REQUESTED + clipper.SECTION_END_PAD),  # pre-trim
-        probe_json(REQUESTED),  # post-trim
+        probe_json(SECTION_DURATION, start_time=K),  # pre-trim section
+        probe_json(TRIM),  # post-trim: ends at the requested end
     ]
 
 
@@ -177,33 +189,82 @@ def test_copy_command_construction(runner, tmp_path):
     sort_idx = cmd.index("-S")
     assert cmd[sort_idx + 1] == "res:1080,vcodec:h264,acodec:aac"
 
-    # Both downloader-args: input-side reconnect, output-side faststart.
+    # Both downloader-args: input-side reconnect, output-side -copyts so the
+    # section keeps absolute source timestamps (faststart moves to the final
+    # remux, which resets timestamps).
     dl_args = [cmd[i + 1] for i, a in enumerate(cmd) if a == "--downloader-args"]
     assert "ffmpeg_i:-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5" in dl_args
-    assert "ffmpeg_o:-movflags +faststart" in dl_args
+    assert "ffmpeg_o:-copyts" in dl_args
+    assert not any("faststart" in a for a in dl_args)
 
     assert result.mode == "copy"
     assert result.output == tmp_path / "clip.mp4"
     assert result.output_bytes == result.output.stat().st_size
 
 
-def test_copy_remux_command_construction(runner, tmp_path):
+def test_copy_remux_trims_to_requested_end(runner, tmp_path):
     copy_success_probes(runner)
     extract_clip(SOURCE_URL, START, END, tmp_path)
 
     assert len(runner.ffmpeg_calls) == 1
     remux = runner.ffmpeg_calls[0]
-    # The padded section must NOT be trimmed to the requested duration: the
-    # copy download starts up to one GOP before the requested start, so a
-    # duration cut would silently drop the requested ENDING. The remux keeps
-    # the padded window and only rewrites the container for faststart.
+    # The section starts at the keyframe K (probed via start_time under
+    # -copyts); keeping (END - K) seconds ends the clip exactly at the
+    # requested end while the start stays up to one GOP early.
     assert "-ss" not in remux
-    assert "-t" not in remux
+    assert remux[remux.index("-t") + 1] == f"{TRIM:.3f}"
     c_idx = remux.index("-c")
     assert remux[c_idx + 1] == "copy"  # no re-encode in the remux pass
     assert "+faststart" in remux
+    assert "-copyts" not in remux  # timestamps reset in the final pass
     assert remux[-1] == str(tmp_path / "clip.mp4")
     assert remux[remux.index("-i") + 1] == str(tmp_path / "section.mp4")
+
+
+def test_copy_falls_back_to_untrimmed_when_start_time_missing(runner, tmp_path):
+    """Sources whose section start_time cannot be probed keep the pre-trim
+    behavior: deliver the whole padded window rather than fail the job."""
+    runner.probe_payloads = [
+        probe_json(REQUESTED + clipper.SECTION_END_PAD),  # no start_time
+        probe_json(REQUESTED + clipper.SECTION_END_PAD),  # untrimmed output
+    ]
+
+    result = extract_clip(SOURCE_URL, START, END, tmp_path)
+
+    remux = runner.ffmpeg_calls[0]
+    assert "-t" not in remux  # no trim without a trustworthy K
+    assert result.mode == "copy"
+    assert len(runner.ytdlp_calls) == 1  # and no re-encode fallback either
+
+
+# ---------------------------------------------------------------------------
+# Copy trim math
+# ---------------------------------------------------------------------------
+
+
+def test_copy_trim_seconds_math():
+    # K one GOP before the start: keep (end - K) so the file ends at END.
+    assert clipper._copy_trim_seconds(START, END, K) == pytest.approx(TRIM)
+    # Exact keyframe hit: trim equals the requested duration.
+    assert clipper._copy_trim_seconds(START, END, START) == pytest.approx(REQUESTED)
+    # Tiny negative shift (audio priming offsets) is tolerated.
+    assert clipper._copy_trim_seconds(START, END, START + 0.2) == pytest.approx(
+        REQUESTED - 0.2
+    )
+
+
+@pytest.mark.parametrize(
+    "start_time",
+    [
+        None,  # ffprobe omitted start_time
+        0.0,  # timestamps reset by an intermediate remux (shift >> GOP)
+        START - clipper.GOP_TOLERANCE_SECONDS - 1.0,  # shift beyond one GOP
+        START + 1.0,  # start_time AFTER the requested start: trim would cut the end
+        END + 1.0,  # nonsense: negative trim
+    ],
+)
+def test_copy_trim_seconds_rejects_implausible_start_times(start_time):
+    assert clipper._copy_trim_seconds(START, END, start_time) is None
 
 
 # ---------------------------------------------------------------------------
@@ -233,17 +294,43 @@ def test_retryable_copy_failure_falls_back_to_reencode(runner, tmp_path):
     assert runner.ffmpeg_calls == []  # no local trim on the precise path
 
 
-def test_non_mp4_codecs_fall_back_to_reencode(runner, tmp_path):
+def test_non_mp4_codecs_transcode_locally_without_redownload(runner, tmp_path):
+    """Codec gate (P2): the already-downloaded padded section is transcoded
+    locally — no second yt-dlp download — with the same end-trim math."""
     runner.probe_payloads = [
-        probe_json(REQUESTED + clipper.SECTION_END_PAD, video=("vp9",), audio=("opus",)),
-        probe_json(REQUESTED),  # re-encode validation
+        probe_json(SECTION_DURATION, video=("vp9",), audio=("opus",), start_time=K),
+        probe_json(TRIM),  # post-transcode validation
     ]
 
     result = extract_clip(SOURCE_URL, START, END, tmp_path)
 
-    assert len(runner.ytdlp_calls) == 2
+    assert len(runner.ytdlp_calls) == 1  # no re-download
+    assert len(runner.ffmpeg_calls) == 1
+    transcode = runner.ffmpeg_calls[0]
+    assert transcode[transcode.index("-i") + 1] == str(tmp_path / "section.mp4")
+    assert transcode[transcode.index("-t") + 1] == f"{TRIM:.3f}"  # ends at END
+    assert transcode[transcode.index("-c:v") + 1] == "libx264"
+    assert transcode[transcode.index("-preset") + 1] == "veryfast"
+    assert transcode[transcode.index("-crf") + 1] == "23"
+    assert transcode[transcode.index("-c:a") + 1] == "aac"
+    assert "+faststart" in transcode
+    assert result.mode == "transcode"
+    assert result.output == tmp_path / "clip.mp4"
+
+
+def test_local_transcode_failure_falls_back_to_network_reencode(runner, tmp_path):
+    runner.ffmpeg_returncode = 1  # the local transcode fails
+    runner.probe_payloads = [
+        probe_json(SECTION_DURATION, video=("vp9",), audio=("opus",), start_time=K),
+        probe_json(REQUESTED),  # network re-encode validation
+    ]
+
+    result = extract_clip(SOURCE_URL, START, END, tmp_path)
+
+    assert len(runner.ytdlp_calls) == 2  # only now is the section re-downloaded
+    reencode = runner.ytdlp_calls[1]
+    assert "--force-keyframes-at-cuts" in reencode
     assert result.mode == "reencode"
-    assert runner.ffmpeg_calls == []  # copy path bailed before trimming
 
 
 def test_permanent_failure_does_not_fall_back(runner, tmp_path):
@@ -259,6 +346,98 @@ def test_permanent_failure_does_not_fall_back(runner, tmp_path):
     assert "ERROR:" not in str(exc)  # message is sanitized
     assert "ERROR: [youtube] abc: Video unavailable" in exc.stderr_tail  # raw kept for logs
     assert len(runner.ytdlp_calls) == 1  # a gone video is gone for re-encode too
+
+
+# ---------------------------------------------------------------------------
+# Platform-aware format selection (P2-9)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("platform", ["twitch", "kick"])
+def test_muxed_hls_platforms_prefer_muxed_variant(runner, tmp_path, platform):
+    """Twitch/Kick renditions carry audio; bv*+ba would fetch the audio-only
+    rendition a second time for bytes the muxed variant already has."""
+    copy_success_probes(runner)
+
+    extract_clip(SOURCE_URL, START, END, tmp_path, platform=platform)
+
+    cmd = runner.ytdlp_calls[0]
+    fmt = cmd[cmd.index("-f") + 1]
+    assert fmt == clipper.MUXED_COPY_FORMAT
+    assert fmt.startswith("b[height<=1080]")  # muxed variant first
+
+
+@pytest.mark.parametrize("platform", ["youtube", None])
+def test_youtube_keeps_avc1_preferring_selector(runner, tmp_path, platform):
+    copy_success_probes(runner)
+
+    extract_clip(SOURCE_URL, START, END, tmp_path, platform=platform)
+
+    cmd = runner.ytdlp_calls[0]
+    assert cmd[cmd.index("-f") + 1] == clipper.COPY_FORMAT
+
+
+# ---------------------------------------------------------------------------
+# Fake media seam (settings.fake_media, E2E)
+# ---------------------------------------------------------------------------
+
+
+def test_fake_media_skips_ytdlp_entirely(monkeypatch, runner, tmp_path):
+    override_settings(monkeypatch, fake_media=True)
+    fake_duration = min(REQUESTED, clipper.FAKE_MEDIA_MAX_SECONDS)
+    runner.probe_payloads = [probe_json(fake_duration)]
+
+    result = extract_clip(SOURCE_URL, START, END, tmp_path)
+
+    assert runner.ytdlp_calls == []  # never touches the network
+    generate = runner.ffmpeg_calls[0]
+    assert "lavfi" in generate
+    assert any(a.startswith("testsrc2=") for a in generate)
+    assert any(a.startswith("sine=") for a in generate)
+    assert generate[generate.index("-t") + 1] == f"{fake_duration:.3f}"
+    assert result.mode == "fake"
+    assert result.output == tmp_path / "clip.mp4"
+    assert result.output_bytes > 0
+
+
+# ---------------------------------------------------------------------------
+# Thumbnails (P2-7)
+# ---------------------------------------------------------------------------
+
+
+def test_generate_thumbnail_command_and_output(runner, tmp_path):
+    clip_path = tmp_path / "clip.mp4"
+    clip_path.write_bytes(b"\x00" * 64)
+
+    thumb = clipper.generate_thumbnail(clip_path, tmp_path)
+
+    assert thumb == tmp_path / "thumb.jpg"
+    cmd = runner.ffmpeg_calls[0]
+    assert cmd[cmd.index("-ss") + 1] == "0.5"
+    assert cmd[cmd.index("-frames:v") + 1] == "1"
+    assert cmd[cmd.index("-vf") + 1] == "scale=640:-2"
+    assert cmd[cmd.index("-q:v") + 1] == "3"
+    assert cmd[cmd.index("-i") + 1] == str(clip_path)
+
+
+def test_generate_thumbnail_failure_returns_none(runner, tmp_path, caplog):
+    runner.ffmpeg_returncode = 1
+    clip_path = tmp_path / "clip.mp4"
+    clip_path.write_bytes(b"\x00" * 64)
+
+    with caplog.at_level("WARNING", logger="worker.clipper"):
+        assert clipper.generate_thumbnail(clip_path, tmp_path) is None
+    assert any("Thumbnail" in r.getMessage() for r in caplog.records)
+
+
+def test_generate_thumbnail_timeout_returns_none(monkeypatch, tmp_path):
+    def fake_run(cmd, timeout, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, timeout)
+
+    monkeypatch.setattr(clipper, "_run_process", fake_run)
+    clip_path = tmp_path / "clip.mp4"
+    clip_path.write_bytes(b"\x00" * 64)
+    assert clipper.generate_thumbnail(clip_path, tmp_path) is None
 
 
 def test_timeout_raises_retryable_error(monkeypatch, tmp_path):

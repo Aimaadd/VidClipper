@@ -5,6 +5,7 @@ session factory; token resolution, S3 download and the platform publishers
 are faked at the worker.main seams.
 """
 
+import json
 from pathlib import Path
 
 import pytest
@@ -52,6 +53,19 @@ def fake_public_url(monkeypatch):
     monkeypatch.setattr(
         worker_main, "clip_public_url", lambda key: f"{PUBLIC_URL_BASE}/{key}"
     )
+
+
+@pytest.fixture()
+def worker_sqs(monkeypatch):
+    """Fake SQS recording retry resends (queue-age alarm fix)."""
+    sent: list[dict] = []
+
+    class _SQS:
+        def send_message(self, QueueUrl, MessageBody):
+            sent.append(json.loads(MessageBody))
+
+    monkeypatch.setattr(worker_main, "sqs_client", lambda: _SQS())
+    return sent
 
 
 @pytest.fixture()
@@ -168,9 +182,11 @@ def test_success_completes_job_and_deletes_message(
     assert fake_token == [("user_ba1", "google")]
 
 
-def test_retryable_failure_below_limit_requeues_and_retains(
-    monkeypatch, worker_db, fake_download, fake_public_url, fake_token
+def test_retryable_failure_below_limit_requeues_via_fresh_message(
+    monkeypatch, worker_db, fake_download, fake_public_url, fake_token, worker_sqs
 ):
+    """Queue-age alarm fix: the old message is deleted and a fresh one sent
+    with an explicit attempt counter instead of retaining the aging one."""
     job_id = make_publish_job(worker_db)
     fake_publisher(
         monkeypatch,
@@ -182,10 +198,35 @@ def test_retryable_failure_below_limit_requeues_and_retains(
 
     outcome = worker_main.process_publish_job(job_id, receive_count=1)
 
-    assert outcome is MessageOutcome.RETAIN
+    assert outcome is MessageOutcome.DELETE  # old message deleted...
+    assert worker_sqs == [
+        {"kind": "publish", "publish_job_id": job_id, "attempt": 2}
+    ]  # ...replaced by a fresh one carrying the attempt counter
     job = get_job(worker_db, job_id)
     assert job.status == ClipStatus.queued
     assert job.error == "Try again later"  # user_message only, no raw body
+
+
+def test_retryable_failure_resend_error_retains_message(
+    monkeypatch, worker_db, fake_download, fake_public_url, fake_token
+):
+    job_id = make_publish_job(worker_db)
+    fake_publisher(
+        monkeypatch,
+        PublishTarget.youtube,
+        side_effect=PublishError("HTTP 503", retryable=True, user_message="Try again later"),
+    )
+
+    class BrokenSQS:
+        def send_message(self, QueueUrl, MessageBody):
+            raise RuntimeError("sqs down")
+
+    monkeypatch.setattr(worker_main, "sqs_client", lambda: BrokenSQS())
+
+    outcome = worker_main.process_publish_job(job_id, receive_count=1)
+
+    assert outcome is MessageOutcome.RETAIN  # fallback: visibility redelivery
+    assert get_job(worker_db, job_id).status == ClipStatus.queued
 
 
 def test_retryable_failure_at_limit_fails_and_deletes(
