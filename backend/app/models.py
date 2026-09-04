@@ -71,6 +71,11 @@ class User(Base):
 
 class Video(Base):
     __tablename__ = "videos"
+    # One row per source video: concurrent resolves upsert instead of
+    # inserting duplicates (P2-5).
+    __table_args__ = (
+        UniqueConstraint("platform", "source_id", name="uq_video_platform_source"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     platform: Mapped[Platform] = mapped_column(Enum(Platform, native_enum=False, length=16))
@@ -102,6 +107,11 @@ class ClipJob(Base):
     )
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     s3_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Clip poster frame in S3 (clips/{id}.jpg), set by the worker (P2-7).
+    thumb_s3_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Coarse progress while status=processing: downloading|rendering|uploading
+    # (P2-8). Cleared on terminal states.
+    phase: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # Vertical/caption render config (app.rendering.RenderSpec as JSON).
     # Null => original 16:9 passthrough (stream-copy path).
     render_spec: Mapped[dict | None] = mapped_column(JSON, nullable=True)

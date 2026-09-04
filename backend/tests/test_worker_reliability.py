@@ -8,6 +8,7 @@ fixtures that point worker.main at the test DB and fake AWS clients.
 import json
 import logging
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -92,10 +93,12 @@ def make_job(
     age_seconds: float | None = None,
 ) -> str:
     with session_factory() as db:
+        # Unique per call: videos now enforce unique (platform, source_id).
+        source_id = f"abc-{uuid.uuid4().hex[:10]}"
         video = Video(
             platform=Platform.youtube,
-            source_url="https://www.youtube.com/watch?v=abc123",
-            source_id="abc123",
+            source_url=f"https://www.youtube.com/watch?v={source_id}",
+            source_id=source_id,
         )
         job = ClipJob(video=video, start_seconds=5.0, end_seconds=15.0, status=status)
         db.add_all([video, job])

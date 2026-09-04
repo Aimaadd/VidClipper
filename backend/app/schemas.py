@@ -41,6 +41,10 @@ class ClipOut(BaseModel):
     end_seconds: float
     error: str | None
     clip_url: str | None = None
+    # Poster frame for the finished clip (None until generated / after expiry).
+    thumbnail_url: str | None = None
+    # Coarse progress while processing: downloading|rendering|uploading.
+    phase: str | None = None
     # True when the clip outlived the S3 retention window; clip_url is None.
     expired: bool = False
     render_spec: RenderSpec | None = None

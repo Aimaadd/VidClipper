@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.config import get_settings
-from app.routes import clips, publish, videos
+from app.routes import clips, meta, publish, videos
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +53,7 @@ async def validation_error_handler(_: Request, exc: RequestValidationError) -> J
 app.include_router(videos.router)
 app.include_router(clips.router)
 app.include_router(publish.router)
+app.include_router(meta.router)
 
 
 @app.get("/healthz")

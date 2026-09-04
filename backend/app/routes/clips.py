@@ -49,8 +49,10 @@ def _to_out(clip: ClipJob) -> ClipOut:
     if _is_expired(clip):
         out.expired = True
         out.clip_url = None
+        out.thumbnail_url = None
     else:
         out.clip_url = clip_public_url(clip.s3_key)
+        out.thumbnail_url = clip_public_url(clip.thumb_s3_key)
     return out
 
 

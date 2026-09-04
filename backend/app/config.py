@@ -102,6 +102,11 @@ class Settings(BaseSettings):
     # residential IPs) leaves every yt-dlp invocation unchanged.
     pot_provider_url: str | None = None
 
+    # E2E test seam (env FAKE_MEDIA=1): resolve returns deterministic
+    # metadata and the worker generates a local ffmpeg testsrc clip instead
+    # of touching the network. NEVER set in production.
+    fake_media: bool = False
+
     # Operational escape hatch for extractor emergencies: extra yt-dlp CLI
     # arguments (shell-lexed, e.g. `--extractor-args
     # "youtube:player_client=default" --proxy http://...`) appended to both
