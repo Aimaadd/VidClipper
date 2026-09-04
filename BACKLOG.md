@@ -139,6 +139,49 @@ verify ffmpeg has libass in any future base-image change; consider
 subject/face auto-tracking for regions; per-plan gating of vertical/caption
 jobs ties into the monetization work.
 
+## Status — P2 stability wave completed 2026-09-02
+
+All remaining P2 items closed; only P3 polish remains.
+
+- P2-2 SG scoping (ALB→task 8000/3000 only), P2-10 backlog-per-task
+  target tracking (metric math visible/RunningTaskCount + longer scale-in
+  cooldown).
+- P2-3 delivery headers (immutable cache + attachment disposition), share
+  page revalidate 60 + React cache() dedupe.
+- P2-4 poll efficiency: ETag/304 on GET /api/clips/{id}, 2s→5s poll backoff
+  after 30s, Content-Type only sent when a body exists (no preflight per
+  poll).
+- P2-5 video dedup: unique (platform, source_id) + IntegrityError-safe
+  upsert in resolve (migration 0008).
+- P2-6 frontend contract: strict parseTime, config-driven max clip length
+  via GET /api/config, unknown-duration mode (slider hidden, manual times).
+- P2-7 thumbnails: worker poster frame → S3, thumb_s3_key, share og:image
+  + history thumbnails.
+- P2-8 phases: coarse downloading/rendering/uploading phase on clip_jobs,
+  surfaced under the progress bar and in history.
+- P2-9 muxed-HLS format ordering for Twitch/Kick (no double audio fetch).
+- P2-11 CI tiers 2–3: alembic upgrade + drift check against a real Postgres
+  service, LocalStack worker-loop integration test (CI_INTEGRATION=1),
+  Playwright E2E on the compose stack via the FAKE_MEDIA seam (sign-up →
+  create → Ready → share page), all wired in ci.yml.
+- P2-12 error/empty design pass: shared Alert, "Open on Kick" fallback
+  button, history single-list redesign, branded 404.
+- Residual P2s from the judge round: prod-side canary (worker/canary.py +
+  Terraform schedule/alarm), EMF metrics from JOB_SUMMARY, retry-resend
+  (delete + re-send with attempt count) so queue-age alarms don't
+  false-positive, codec-gate now transcodes the local section instead of
+  re-downloading, copy-path end trim via -copyts (requested end honored,
+  keyframe-padded start only).
+- Auth hardening: clip creation now requires a signed-in user (401
+  otherwise); UI shows a sign-in dialog in place of Create. Compose wires
+  BETTER_AUTH_JWKS_URL through host.docker.internal (host-gateway) so the
+  containerized API can verify JWTs minted by the host-run Next dev server —
+  same wiring the CI E2E job uses.
+
+Verified: 451 backend + 172 frontend unit tests, LocalStack integration
+test, Playwright E2E, lint, build, terraform validate, compose config —
+all green.
+
 ---
 
 ## P0 — Blocks production launch

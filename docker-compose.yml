@@ -41,6 +41,11 @@ services:
 
   api:
     build: ./backend
+    # host-gateway makes host.docker.internal resolve on Linux too (CI); it is
+    # built in on Docker Desktop. Needed to reach the host-run Next dev server
+    # for Better Auth JWKS fetches.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       postgres:
         condition: service_healthy
@@ -64,6 +69,10 @@ services:
       # verifies its session JWTs against {BETTER_AUTH_URL}/api/auth/jwks.
       # Empty = auth disabled (anonymous), which keeps plain local dev working.
       BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://localhost:3000}
+      # From inside the container, "localhost:3000" is the container itself —
+      # the JWKS must be fetched via the host gateway while the issuer check
+      # still uses BETTER_AUTH_URL (the token's iss claim).
+      BETTER_AUTH_JWKS_URL: ${BETTER_AUTH_JWKS_URL:-http://host.docker.internal:3000/api/auth/jwks}
       # Social-provider OAuth client credentials, read from the host env. The
       # worker uses them to refresh linked-provider tokens when publishing;
       # the api reads connection scopes. Empty = those targets can't publish.

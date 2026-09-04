@@ -8,6 +8,9 @@ import { defineConfig, devices } from "@playwright/test";
  */
 export default defineConfig({
   testDir: "./e2e",
+  // The clip flow legitimately waits up to 2 minutes for worker processing;
+  // the per-test budget must exceed the longest expect timeout inside it.
+  timeout: 180_000,
   retries: 1,
   reporter: "list",
   use: {

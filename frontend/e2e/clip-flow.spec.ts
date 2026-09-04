@@ -72,18 +72,18 @@ test("sign up, create a clip and view its share page", async ({ page }) => {
 
   // Ready state: player, download and share-link actions.
   await expect(page.locator("video")).toBeVisible();
-  await expect(page.getByRole("link", { name: "Download MP4" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Download MP4" })).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Copy Share Link" }),
   ).toBeVisible();
 
   // Follow the share slug and assert the public page renders the player.
   const shareHref = await page
-    .getByRole("link", { name: "Open Share Page" })
+    .getByRole("button", { name: "Open Share Page" })
     .getAttribute("href");
   expect(shareHref).toMatch(/^\/c\//);
 
   await page.goto(shareHref!);
   await expect(page.locator("video")).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByRole("link", { name: "Download MP4" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Download MP4" })).toBeVisible();
 });
