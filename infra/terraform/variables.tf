@@ -167,6 +167,27 @@ variable "pot_provider_image" {
   default     = "brainicism/bgutil-ytdlp-pot-provider:1.3.2"
 }
 
+# Probe URLs for the production extractor canary (canary.tf). Defaults track
+# the CI canary targets in .github/workflows/canary.yml — keep them in step.
+# Empty disables that platform's probe (worker.canary treats each as optional).
+variable "canary_url_youtube" {
+  description = "YouTube URL probed by the scheduled production canary"
+  type        = string
+  default     = "https://www.youtube.com/watch?v=jNQXAC9IVRw" # "Me at the zoo", never going away
+}
+
+variable "canary_url_twitch" {
+  description = "Twitch URL probed by the scheduled production canary (highlights persist; plain VODs rotate)"
+  type        = string
+  default     = "https://www.twitch.tv/videos/2517956781"
+}
+
+variable "canary_url_kick" {
+  description = "Kick URL probed by the scheduled production canary (Kick VODs rotate — refresh periodically)"
+  type        = string
+  default     = "https://kick.com/xqc/videos/62085598-8a11-424e-a827-171a0c8db6ae"
+}
+
 variable "log_retention_days" {
   description = "CloudWatch log retention for ECS app logs"
   type        = number

@@ -80,6 +80,9 @@ services:
       INSTAGRAM_REDIRECT_URI: ${INSTAGRAM_REDIRECT_URI:-http://localhost:8000/api/connect/instagram/callback}
       # Where the api sends the browser after the connect flow completes.
       FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost:3000}
+      # E2E seam (CI): FAKE_MEDIA=1 makes resolve deterministic and swaps
+      # extraction for a local ffmpeg testsrc render — no network. Default off.
+      FAKE_MEDIA: ${FAKE_MEDIA:-0}
     ports:
       - "8000:8000"
     command: >

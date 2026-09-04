@@ -16,6 +16,7 @@ order-of-magnitude planning numbers, not a bill forecast.
 | ECS worker | min 1× 2 vCPU / 4 GB (base task on-demand) | ~$72 |
 | S3 + CloudFront | 30-day clip lifecycle, low traffic | ~$1–5 |
 | SQS / ECR / Secrets Manager / CloudWatch | 30-day logs, 20-image ECR cap | ~$3–8 |
+| Extractor canary | EventBridge Scheduler 2×/day → one-off Fargate worker task (~minutes each) + 1 custom metric + 1 alarm | <$1 |
 
 **Total: roughly $235/month before video traffic.** Variable cost per clip is
 dominated by NAT data processing (~$0.01–0.02/clip) and worker scale-out
@@ -42,6 +43,25 @@ economics; these are the heavy, paid-tier jobs:
 - **Spot still applies:** the 3:1 Spot:on-demand strategy is unchanged, so
   scaled-out vertical-render capacity still costs ~a third of on-demand.
   Mid-transcription interruptions remain safe via SQS redelivery.
+
+## P2 infra pass (SG scoping, autoscaling, prod canary)
+
+Cost-relevant notes from the P2-2/P2-10/canary changes:
+
+- **Production canary (canary.tf): negligible.** EventBridge Scheduler
+  invocations are ~free at 2/day; each run is a single 2 vCPU / 4 GB Fargate
+  task alive for a few minutes (fractions of a cent per run), plus one custom
+  CloudWatch metric namespace and one alarm (~$0.40/month combined). Well
+  under $1/month total.
+- **Autoscaling now targets backlog-per-task (P2-10), not raw queue depth.**
+  Fleet cost behavior improves at both ends: bursts scale out proportionally
+  to real backlog instead of paying the cold-start ramp one task at a time,
+  and a large fleet no longer over-scales because "2 visible messages total"
+  looked like overload. Scale-in cooldown rose 120s → 300s — worst case a few
+  extra warm task-minutes after a burst, cheap insurance against flapping.
+  The metric math uses Container Insights `RunningTaskCount` (Container
+  Insights was already enabled; no new cost).
+- **Task SG scoped to 8000/3000 (P2-2):** security-only, no cost impact.
 
 ## Levers (cheapest first, no architecture changes)
 

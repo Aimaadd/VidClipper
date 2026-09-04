@@ -52,9 +52,23 @@ resource "aws_security_group" "ecs_tasks" {
   name_prefix = "${local.name}-tasks-"
   vpc_id      = module.vpc.vpc_id
 
+  # Scoped to the two ports the ALB actually targets (P2-2): the api
+  # container listens on 8000, the frontend on 3000. Worker tasks accept no
+  # ingress at all (they share this SG but nothing routes to them). The
+  # pot-provider sidecar (4416) is reached over localhost inside the task's
+  # network namespace, never through the SG.
   ingress {
-    from_port       = 0
-    to_port         = 65535
+    description     = "api from ALB"
+    from_port       = 8000
+    to_port         = 8000
+    protocol        = "tcp"
+    security_groups = [aws_security_group.alb.id]
+  }
+
+  ingress {
+    description     = "frontend from ALB"
+    from_port       = 3000
+    to_port         = 3000
     protocol        = "tcp"
     security_groups = [aws_security_group.alb.id]
   }
