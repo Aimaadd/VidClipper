@@ -15,20 +15,30 @@ on:
 env:
   # Stable, never-going-away target: "Me at the zoo", the first YouTube video.
   CANARY_URL_YOUTUBE: https://www.youtube.com/watch?v=jNQXAC9IVRw
-  # TODO: replace both placeholders with a long-lived highlight/VOD on an
-  # official channel (Twitch VODs expire; pick a permanent highlight). Until
-  # then the twitch/kick jobs run but do not fail the workflow (see
-  # continue-on-error below).
-  CANARY_URL_TWITCH: https://www.twitch.tv/videos/REPLACE_WITH_STABLE_HIGHLIGHT_ID
-  CANARY_URL_KICK: https://kick.com/REPLACE_CHANNEL/videos/REPLACE_WITH_STABLE_VOD_ID
+  # Highlight on the official GamesDoneQuick channel: Twitch highlights
+  # persist indefinitely (unlike plain VODs).
+  CANARY_URL_TWITCH: https://www.twitch.tv/videos/2517956781
+  # Kick VODs rotate (limited retention) — refresh this periodically from a
+  # large channel. NOTE: as of 2026-09, Kick VOD extraction is broken in the
+  # RELEASED yt-dlp (kick.com/api/v1/video returns 403 even impersonated; a
+  # fix is pending upstream), so the kick job stays non-blocking until a
+  # yt-dlp release fixes it. A green kick job = upstream fix landed.
+  CANARY_URL_KICK: https://kick.com/xqc/videos/62085598-8a11-424e-a827-171a0c8db6ae
+  # Same PO-token companion production runs as a task sidecar; the service
+  # container below serves it on localhost. Without it, YouTube bot-checks
+  # datacenter runner IPs immediately.
+  POT_PROVIDER_URL: http://localhost:4416
 
 jobs:
   canary:
     name: ${{ matrix.platform }}
     runs-on: ubuntu-latest
-    # Placeholder-URL platforms must not fail the nightly run yet; flip
-    # experimental to false once a stable URL is in place.
     continue-on-error: ${{ matrix.experimental }}
+    services:
+      pot-provider:
+        image: brainicism/bgutil-ytdlp-pot-provider:1.3.2
+        ports:
+          - 4416:4416
     strategy:
       fail-fast: false
       matrix:
@@ -38,9 +48,10 @@ jobs:
             experimental: false
           - platform: twitch
             url_var: CANARY_URL_TWITCH
-            experimental: true
+            experimental: false
           - platform: kick
             url_var: CANARY_URL_KICK
+            # Non-blocking until the upstream yt-dlp Kick fix ships (see above).
             experimental: true
 
     steps:
@@ -72,10 +83,30 @@ jobs:
           TARGET_URL: ${{ env[matrix.url_var] }}
         run: |
           python -c '
-          import os
-          from app.ytdlp import fetch_metadata
+          import os, subprocess, sys
+          from app.config import get_settings
+          from app.ytdlp import MetadataError, fetch_metadata
 
-          meta = fetch_metadata(os.environ["TARGET_URL"], timeout=60)
+          url = os.environ["TARGET_URL"]
+          try:
+              meta = fetch_metadata(url, timeout=60)
+          except MetadataError:
+              # fetch_metadata sanitizes the error; re-run raw yt-dlp once to
+              # classify. A bot-check is the runner IP being challenged (an
+              # environment condition, not extractor breakage) -> warn, pass.
+              raw = subprocess.run(
+                  ["yt-dlp", "--dump-single-json", "--skip-download",
+                   "--no-warnings", *get_settings().ytdlp_runtime_args(),
+                   "--", url],
+                  capture_output=True, text=True, timeout=90)
+              stderr = raw.stderr or ""
+              print(stderr[-2000:], file=sys.stderr)
+              if "Sign in to confirm" in stderr:
+                  print("::warning title=Canary::YouTube bot-checked the "
+                        "runner IP (PO token did not clear it). Environment "
+                        "condition, not extractor breakage.")
+                  sys.exit(0)
+              sys.exit(1)
           assert meta.get("id"), "metadata missing id"
           assert meta.get("duration"), "metadata missing duration"
           print("ok: id=%s duration=%ss title=%r"
@@ -88,12 +119,22 @@ jobs:
           TARGET_URL: ${{ env[matrix.url_var] }}
         run: |
           python -c '
-          import json, os, subprocess, tempfile
+          import json, os, subprocess, sys, tempfile
           from pathlib import Path
-          from worker.clipper import extract_clip
+          from worker.clipper import ClipExtractionError, extract_clip
 
           tmp = Path(tempfile.mkdtemp(prefix="canary-"))
-          result = extract_clip(os.environ["TARGET_URL"], 1.0, 6.0, tmp, timeout=300)
+          try:
+              result = extract_clip(os.environ["TARGET_URL"], 1.0, 6.0, tmp, timeout=300)
+          except ClipExtractionError as exc:
+              tail = getattr(exc, "stderr_tail", "") or ""
+              print(tail[-2000:], file=sys.stderr)
+              if "Sign in to confirm" in tail:
+                  print("::warning title=Canary::YouTube bot-checked the "
+                        "runner IP during extraction. Environment condition, "
+                        "not extractor breakage.")
+                  sys.exit(0)
+              raise
           out = result.output
           size = out.stat().st_size
           assert size > 0, "extracted clip is empty"
@@ -131,11 +172,7 @@ jobs:
           # Keep in step with the WHISPER_MODEL build ARG in backend/Dockerfile.
           WHISPER_MODEL: small
         run: |
-          # Transitional: faster-whisper is not in backend/requirements.txt on
-          # main yet (parallel workstream adds it). Install it here only if
-          # missing; drop this line once requirements.txt pins it, so the
-          # canary never overrides the pinned version.
-          python -c 'import faster_whisper' 2>/dev/null || pip install faster-whisper
+          # faster-whisper comes from backend/requirements.txt (pinned).
           ffmpeg -hide_banner -loglevel error -f lavfi -i anullsrc=r=16000:cl=mono -t 1 /tmp/canary-silence.wav
           python -c '
           import os
