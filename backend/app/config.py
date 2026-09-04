@@ -51,6 +51,9 @@ class Settings(BaseSettings):
     # Instagram (not a Better Auth provider): first-party Business Login flow.
     instagram_app_id: str | None = None
     instagram_app_secret: str | None = None
+    # HMAC key for signed OAuth state params (cross-site-safe connect flow).
+    # Falls back to instagram_app_secret when unset.
+    state_signing_secret: str | None = None
     # Where the IG OAuth callback returns; must match the Meta app config.
     instagram_redirect_uri: str | None = None
     # Where to send the user's browser after connect completes.

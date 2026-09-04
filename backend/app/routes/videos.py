@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -73,6 +74,13 @@ def resolve_video(body: ResolveRequest, db: Session = Depends(get_db)) -> Video:
     if duration and duration > settings.max_source_duration_seconds:
         raise HTTPException(status_code=422, detail="Video is too long to clip")
 
+    def apply_metadata(target: Video) -> None:
+        target.title = meta.get("title")
+        target.duration_seconds = duration
+        target.thumbnail_url = meta.get("thumbnail")
+        target.channel = meta.get("channel") or meta.get("uploader")
+        target.resolved_at = utcnow()
+
     if video is None or video.source_id != source_id:
         video = db.scalar(
             select(Video).where(Video.platform == platform, Video.source_id == source_id)
@@ -81,12 +89,20 @@ def resolve_video(body: ResolveRequest, db: Session = Depends(get_db)) -> Video:
         video = Video(platform=platform, source_id=source_id, source_url=body.url)
         db.add(video)
 
-    video.title = meta.get("title")
-    video.duration_seconds = duration
-    video.thumbnail_url = meta.get("thumbnail")
-    video.channel = meta.get("channel") or meta.get("uploader")
-    video.resolved_at = utcnow()
-    db.commit()
+    apply_metadata(video)
+    try:
+        db.commit()
+    except IntegrityError:
+        # A concurrent resolve won the insert race under
+        # uq_video_platform_source; adopt its row and update the metadata.
+        db.rollback()
+        video = db.scalar(
+            select(Video).where(Video.platform == platform, Video.source_id == source_id)
+        )
+        if video is None:  # not the dedup conflict — surface it
+            raise
+        apply_metadata(video)
+        db.commit()
     db.refresh(video)
     return video
 
