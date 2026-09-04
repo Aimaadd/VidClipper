@@ -19,7 +19,7 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -56,7 +56,7 @@ jobs:
           --health-timeout 3s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -127,7 +127,7 @@ jobs:
       S3_BUCKET: vidclipper-clips
       SQS_QUEUE_URL: http://localhost:4566/000000000000/vidclipper-jobs
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -161,7 +161,7 @@ jobs:
     env:
       FAKE_MEDIA: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Start backend stack (compose, FAKE_MEDIA=1)
         run: docker compose up -d --build
@@ -238,7 +238,7 @@ jobs:
   docker:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build backend image
         run: docker build backend
       - name: Build frontend image
