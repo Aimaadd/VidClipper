@@ -50,8 +50,10 @@ def worker_sqs(monkeypatch):
     sent: list[dict] = []
 
     class _SQS:
-        def send_message(self, QueueUrl, MessageBody):
-            sent.append(json.loads(MessageBody))
+        def send_message(self, QueueUrl, MessageBody, DelaySeconds=0):
+            body = json.loads(MessageBody)
+            body["_delay_seconds"] = DelaySeconds
+            sent.append(body)
 
     monkeypatch.setattr(worker_main, "sqs_client", lambda: _SQS())
     return sent
@@ -110,8 +112,10 @@ class FakeWorkerQueue:
     def delete_message(self, QueueUrl, ReceiptHandle):
         self.deleted.append(ReceiptHandle)
 
-    def send_message(self, QueueUrl, MessageBody):
-        self.sent.append(json.loads(MessageBody))
+    def send_message(self, QueueUrl, MessageBody, DelaySeconds=0):
+        body = json.loads(MessageBody)
+        body["_delay_seconds"] = DelaySeconds
+        self.sent.append(body)
 
     def change_message_visibility(self, **kwargs):
         self.visibility_changes.append(kwargs)
@@ -283,7 +287,12 @@ def test_retryable_failure_below_limit_requeues_via_fresh_message(
     drive_worker(monkeypatch, queue)
 
     assert queue.deleted == ["rh-1"]  # old message removed immediately
-    assert queue.sent == [{"clip_job_id": job_id, "attempt": 2}]
+    # Backoff: attempt 2 is delayed 120s so retries don't burn back-to-back
+    # against the same transient condition (delayed messages stay invisible
+    # to the queue-age alarm).
+    assert queue.sent == [
+        {"clip_job_id": job_id, "attempt": 2, "_delay_seconds": 120}
+    ]
     job = get_job(worker_db, job_id)
     assert job.status == ClipStatus.queued
     assert job.error == "Clip extraction failed, will retry"
@@ -304,7 +313,9 @@ def test_attempt_counter_from_body_propagates_on_resend(
     drive_worker(monkeypatch, queue)
 
     assert queue.deleted == ["rh-1"]
-    assert queue.sent == [{"clip_job_id": job_id, "attempt": 3}]
+    assert queue.sent == [
+        {"clip_job_id": job_id, "attempt": 3, "_delay_seconds": 180}
+    ]
     assert get_job(worker_db, job_id).status == ClipStatus.queued
 
 
@@ -360,7 +371,7 @@ def test_resend_failure_falls_back_to_retaining_the_message(
     )
 
     class NoSendQueue(FakeWorkerQueue):
-        def send_message(self, QueueUrl, MessageBody):
+        def send_message(self, QueueUrl, MessageBody, DelaySeconds=0):
             raise RuntimeError("sqs send down")
 
     queue = NoSendQueue([sqs_message(job_id, receive_count=1)])

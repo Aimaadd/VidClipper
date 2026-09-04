@@ -9,20 +9,29 @@ from app.auth import get_current_user, get_current_user_optional
 from app.config import get_settings
 from app.db import get_db
 from app.models import ClipJob, ClipStatus, User, Video, utcnow
-from app.ratelimit import SlidingWindowLimiter, rate_limited
+from app.ratelimit import SlidingWindowLimiter, client_ip, rate_limited
 from app.schemas import ClipCreateRequest, ClipOut
 
 router = APIRouter(prefix="/api/clips", tags=["clips"])
 
-# One hourly per-user window for clip creation. Per-process state — see
-# app/ratelimit.py. Clip creation requires sign-in, so there is no anonymous
-# (per-IP) path.
+# One hourly window for clip creation, keyed per user AND per IP. Clip
+# creation requires sign-in, but sign-up is cheap — without the IP key, one
+# address could mint accounts to multiply its quota. Per-process state — see
+# app/ratelimit.py.
 _clip_limiter = SlidingWindowLimiter(window_seconds=3600)
 
 
-def _clip_create_rate_limit(user: User = Depends(get_current_user)) -> None:
-    limit = get_settings().rate_limit_authed_clips_per_hour
-    retry_after = _clip_limiter.check(f"clips:user:{user.id}", limit)
+def _clip_create_rate_limit(
+    request: Request, user: User = Depends(get_current_user)
+) -> None:
+    settings = get_settings()
+    retry_after = _clip_limiter.check(
+        f"clips:user:{user.id}", settings.rate_limit_authed_clips_per_hour
+    )
+    if retry_after is None:
+        retry_after = _clip_limiter.check(
+            f"clips:ip:{client_ip(request)}", settings.rate_limit_clips_per_hour_per_ip
+        )
     if retry_after is not None:
         raise rate_limited(retry_after)
 

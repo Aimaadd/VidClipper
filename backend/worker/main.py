@@ -399,10 +399,17 @@ def _resend_for_retry(body: dict) -> bool:
     retaining the original message (at-least-once is preserved either way).
     """
     settings = get_settings()
+    # Backoff between attempts: without a delay the fresh message is picked
+    # up immediately and all retries burn back-to-back against the same
+    # transient condition (403/429/CDN blip). Delayed messages are invisible
+    # to ApproximateAgeOfOldestMessage, so the alarm fix is preserved.
+    attempt = int(body.get("attempt", 1))
+    delay = min(60 * attempt, 900)
     try:
         sqs_client().send_message(
             QueueUrl=settings.sqs_queue_url,
             MessageBody=json.dumps(body),
+            DelaySeconds=delay,
         )
     except Exception:
         logger.exception(

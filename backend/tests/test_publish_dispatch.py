@@ -61,8 +61,10 @@ def worker_sqs(monkeypatch):
     sent: list[dict] = []
 
     class _SQS:
-        def send_message(self, QueueUrl, MessageBody):
-            sent.append(json.loads(MessageBody))
+        def send_message(self, QueueUrl, MessageBody, DelaySeconds=0):
+            body = json.loads(MessageBody)
+            body["_delay_seconds"] = DelaySeconds
+            sent.append(body)
 
     monkeypatch.setattr(worker_main, "sqs_client", lambda: _SQS())
     return sent
@@ -200,8 +202,8 @@ def test_retryable_failure_below_limit_requeues_via_fresh_message(
 
     assert outcome is MessageOutcome.DELETE  # old message deleted...
     assert worker_sqs == [
-        {"kind": "publish", "publish_job_id": job_id, "attempt": 2}
-    ]  # ...replaced by a fresh one carrying the attempt counter
+        {"kind": "publish", "publish_job_id": job_id, "attempt": 2, "_delay_seconds": 120}
+    ]  # ...replaced by a fresh, backoff-delayed one carrying the attempt counter
     job = get_job(worker_db, job_id)
     assert job.status == ClipStatus.queued
     assert job.error == "Try again later"  # user_message only, no raw body
@@ -218,7 +220,7 @@ def test_retryable_failure_resend_error_retains_message(
     )
 
     class BrokenSQS:
-        def send_message(self, QueueUrl, MessageBody):
+        def send_message(self, QueueUrl, MessageBody, DelaySeconds=0):
             raise RuntimeError("sqs down")
 
     monkeypatch.setattr(worker_main, "sqs_client", lambda: BrokenSQS())

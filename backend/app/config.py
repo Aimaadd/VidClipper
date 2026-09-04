@@ -72,8 +72,11 @@ class Settings(BaseSettings):
 
     # Rate limiting / abuse controls (per-process; see app/ratelimit.py)
     rate_limit_resolve_per_minute: int = 10  # per IP
-    rate_limit_anon_clips_per_hour: int = 10  # per IP
     rate_limit_authed_clips_per_hour: int = 60  # per user
+    # Secondary per-IP cap: sign-up is cheap, so per-user limits alone let one
+    # IP multiply quota by minting accounts. 2x the per-user limit tolerates a
+    # couple of legit users behind one NAT while bounding amplification.
+    rate_limit_clips_per_hour_per_ip: int = 120
     max_active_clip_jobs_per_user: int = 3  # queued + processing
 
     # Resolve hardening

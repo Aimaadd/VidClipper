@@ -111,6 +111,41 @@ class TestConcurrentJobsCap:
         assert len(fake_sqs.sent) == 1
 
 
+class TestPerIpCap:
+    def test_minted_accounts_share_one_ip_budget(
+        self, client, db_session, video, fake_sqs, monkeypatch
+    ):
+        # Sign-up is cheap, so the per-user limit alone lets one IP multiply
+        # its quota by minting accounts. The secondary per-IP window caps the
+        # amplification: with a 2/hour IP budget, a third clip from the same
+        # address is 429 even though each account is well under its own limit.
+        from app.config import get_settings
+
+        monkeypatch.setattr(get_settings(), "rate_limit_clips_per_hour_per_ip", 2)
+
+        users = []
+        for i in range(3):
+            u = User(auth_user_id=f"minted_{i}", email=f"minted{i}@example.com")
+            db_session.add(u)
+            users.append(u)
+        db_session.commit()
+
+        def as_user(u):
+            app.dependency_overrides[get_current_user_optional] = lambda: u
+
+        try:
+            as_user(users[0])
+            assert client.post(CLIPS_URL, json=_clip_body(video)).status_code == 201
+            as_user(users[1])
+            assert client.post(CLIPS_URL, json=_clip_body(video)).status_code == 201
+            as_user(users[2])
+            resp = client.post(CLIPS_URL, json=_clip_body(video))
+            assert resp.status_code == 429
+            assert len(fake_sqs.sent) == 2
+        finally:
+            app.dependency_overrides.pop(get_current_user_optional, None)
+
+
 class TestNonFiniteInputs:
     def test_infinite_bounds_rejected(self, client, video, authed, fake_sqs):
         # inf - inf = NaN, which fails OPEN through the duration comparisons;

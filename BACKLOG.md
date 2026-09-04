@@ -182,6 +182,18 @@ Verified: 451 backend + 172 frontend unit tests, LocalStack integration
 test, Playwright E2E, lint, build, terraform validate, compose config —
 all green.
 
+Judge round (2026-09-02, wave 4): 2 P2 findings, both fixed same day —
+(1) retry resends now carry DelaySeconds=min(60*attempt, 900) so transient
+provider failures back off instead of burning all attempts back-to-back
+(delayed messages stay invisible to the queue-age alarm); (2) clip creation
+gained a secondary per-IP window (120/hour default) closing the
+account-minting amplification left by dropping the anonymous limiter.
+New P3s from the same round: migration 0008 assumes no pre-existing
+duplicate (platform, source_id) rows (true in prod, may bite long-lived dev
+DBs); the -copyts end-trim engagement on real YouTube merge output deserves
+a canary assertion on delivered duration. Suite after fixes: 452 backend +
+172 frontend, all green. No P0/P1/P2 remain.
+
 ---
 
 ## P0 — Blocks production launch
