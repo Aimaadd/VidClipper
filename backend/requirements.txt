@@ -5,7 +5,7 @@ pydantic-settings>=2.5
 SQLAlchemy>=2.0
 alembic>=1.13
 psycopg[binary]>=3.2
-boto3>=1.35
+boto3>=1.43.83
 # Pinned exactly (P1-1): extractor breakage is the #1 operational risk, so
 # version bumps must go through deliberate PRs gated by the canary matrix,
 # never happen implicitly on image rebuild.
