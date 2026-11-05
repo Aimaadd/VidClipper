@@ -11,7 +11,10 @@ boto3>=1.35
 # never happen implicitly on image rebuild.
 yt-dlp==2026.8.19
 # TLS impersonation backend used by yt-dlp for Kick/Cloudflare (P1-1).
-curl_cffi>=0.10
+# Pinned with yt-dlp: each yt-dlp release only accepts a curl_cffi range
+# (2026.8.19 rejects >=0.17) and silently disables impersonation otherwise,
+# which turns every Kick request into a 403.
+curl_cffi==0.16.2
 # YouTube PO token provider plugin (P0-6): auto-registers with yt-dlp and
 # fetches proof-of-origin tokens from the bgutil companion HTTP server
 # (docker-compose `pot-provider` service / ECS sidecar) so datacenter IPs
