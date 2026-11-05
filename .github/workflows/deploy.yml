@@ -37,7 +37,7 @@ jobs:
     runs-on: ubuntu-latest
     if: vars.AWS_DEPLOY_ROLE_ARN != ''
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: aws-actions/configure-aws-credentials@v4
         with:
