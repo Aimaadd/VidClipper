@@ -18,12 +18,11 @@ env:
   # Highlight on the official GamesDoneQuick channel: Twitch highlights
   # persist indefinitely (unlike plain VODs).
   CANARY_URL_TWITCH: https://www.twitch.tv/videos/2517956781
-  # Kick VODs rotate (limited retention) — refresh this periodically from a
-  # large channel. NOTE: as of 2026-09, Kick VOD extraction is broken in the
-  # RELEASED yt-dlp (kick.com/api/v1/video returns 403 even impersonated; a
-  # fix is pending upstream), so the kick job stays non-blocking until a
-  # yt-dlp release fixes it. A green kick job = upstream fix landed.
-  CANARY_URL_KICK: https://kick.com/xqc/videos/62085598-8a11-424e-a827-171a0c8db6ae
+  # Kick VODs expire after a few weeks, so the kick job looks up the newest
+  # VOD of CANARY_KICK_CHANNEL at run time (see "Pick current Kick VOD").
+  # This URL is only the fallback if that lookup fails.
+  CANARY_KICK_CHANNEL: xqc
+  CANARY_URL_KICK: https://kick.com/xqc/videos/0d1fd875-e94b-48fd-b648-030e6a27aac5
   # Same PO-token companion production runs as a task sidecar; the service
   # container below serves it on localhost. Without it, YouTube bot-checks
   # datacenter runner IPs immediately.
@@ -51,7 +50,8 @@ jobs:
             experimental: false
           - platform: kick
             url_var: CANARY_URL_KICK
-            # Non-blocking until the upstream yt-dlp Kick fix ships (see above).
+            # Non-blocking: Kick's API is Cloudflare-fronted and has broken
+            # yt-dlp before. Promote once it has a green streak.
             experimental: true
 
     steps:
@@ -76,6 +76,33 @@ jobs:
           yt-dlp --version
           ffmpeg -version | head -n 1
           ffprobe -version | head -n 1
+
+      # curl_cffi (from requirements.txt) impersonates a browser to get past
+      # Kick's Cloudflare front. Writing to GITHUB_ENV overrides
+      # CANARY_URL_KICK for the probe steps below.
+      - name: Pick current Kick VOD
+        if: matrix.platform == 'kick'
+        run: |
+          python -c '
+          import os
+          from curl_cffi import requests
+
+          channel = os.environ["CANARY_KICK_CHANNEL"]
+          try:
+              resp = requests.get(
+                  f"https://kick.com/api/v2/channels/{channel}/videos",
+                  impersonate="chrome", timeout=20)
+              resp.raise_for_status()
+              uuid = resp.json()[0]["video"]["uuid"]
+          except Exception as exc:
+              print(f"::warning title=Canary::Kick VOD lookup failed ({exc}); "
+                    "using the fallback CANARY_URL_KICK")
+          else:
+              url = f"https://kick.com/{channel}/videos/{uuid}"
+              print("using", url)
+              with open(os.environ["GITHUB_ENV"], "a") as env:
+                  env.write(f"CANARY_URL_KICK={url}\n")
+          '
 
       - name: Metadata probe (fetch_metadata)
         working-directory: backend

@@ -23,5 +23,9 @@ httpx>=0.27
 python-multipart>=0.0.9
 # CPU auto-captions for vertical renders (worker). CTranslate2 backend, no
 # torch/GPU; the model itself is downloaded lazily on first captioned job.
-faster-whisper>=1.1
+# Pinned exactly, with its decoder: PyAV 19 removed the `metadata_errors`
+# kwarg faster-whisper 1.2.1 passes to av.open(), breaking every caption job.
+# Bump both together, gated by the canary's caption probe.
+faster-whisper==1.2.1
+av==18.1.0
 
