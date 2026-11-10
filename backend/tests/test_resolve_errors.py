@@ -7,16 +7,9 @@ import pytest
 
 from app import ytdlp
 from app.errors import GENERIC_METADATA_ERROR, sanitize_ytdlp_error
-from app.ratelimit import reset_all_limiters
 
 WATCH_URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 
-
-@pytest.fixture(autouse=True)
-def _fresh_rate_limits():
-    reset_all_limiters()
-    yield
-    reset_all_limiters()
 
 
 def _failing_run(stderr: str):
@@ -31,6 +24,10 @@ SANITIZATION_TABLE = [
         "Video is private",
     ),
     ("ERROR: [youtube] dQw4w9WgXcQ: Video unavailable", "Video unavailable"),
+    (
+        "ERROR: [youtube] jfKfPfyJRdk: This live stream recording is not available.",
+        "This livestream has no recording to clip yet",
+    ),
     (
         "ERROR: [youtube] abc: This video has been removed by the uploader",
         "Video unavailable",

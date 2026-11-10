@@ -18,8 +18,8 @@ TWEET_URL = "https://api.x.com/2/tweets"
 
 CHUNK_SIZE_BYTES = 4 * 1024 * 1024
 
-# Server-side processing polling bounds: a stuck job must return so SQS
-# semantics (retry / DLQ) stay in charge, not an infinite poll loop.
+# Server-side processing polling bounds: a stuck job must return so the
+# worker's retry handling stays in charge, not an infinite poll loop.
 PROCESSING_POLL_MAX_ATTEMPTS = 30
 # check_after_secs comes from the API; cap it so one weird response can't
 # make a single wait consume the whole visibility timeout.

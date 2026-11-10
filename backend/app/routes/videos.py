@@ -8,7 +8,6 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.db import get_db
 from app.models import Video, utcnow
-from app.ratelimit import rate_limit
 from app.schemas import ResolveRequest, VideoOut
 from app.ytdlp import (
     FrameGrabError,
@@ -22,18 +21,13 @@ from app.ytdlp import (
 
 router = APIRouter(prefix="/api/videos", tags=["videos"])
 
-_resolve_rate_limit = rate_limit("resolve", "rate_limit_resolve_per_minute", 60)
-# Per-IP: each frame grab spawns yt-dlp + ffmpeg, so it is rate limited
-# independently of (and tighter than) plain metadata resolution.
-_frame_rate_limit = rate_limit("frame", "frame_grab_rate_per_min", 60)
-
 
 def _as_utc(value: datetime) -> datetime:
     # SQLite (tests) returns naive datetimes; treat them as UTC.
     return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
 
 
-@router.post("/resolve", response_model=VideoOut, dependencies=[Depends(_resolve_rate_limit)])
+@router.post("/resolve", response_model=VideoOut)
 def resolve_video(body: ResolveRequest, db: Session = Depends(get_db)) -> Video:
     try:
         platform, url_video_id = parse_video_url(body.url)
@@ -109,7 +103,6 @@ def resolve_video(body: ResolveRequest, db: Session = Depends(get_db)) -> Video:
 
 @router.get(
     "/{video_id}/frame",
-    dependencies=[Depends(_frame_rate_limit)],
     responses={200: {"content": {"image/jpeg": {}}}},
 )
 def get_video_frame(

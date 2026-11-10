@@ -18,13 +18,11 @@ Audit:
 
 - API boundaries
 - worker boundaries
-- SQS semantics
+- job queue semantics (claiming, retries, crash recovery)
 - database model
 - job state machine
 - provider abstraction
-- S3 lifecycle
-- CloudFront
-- ECS
+- media folder retention
 - observability
 - failure handling
 - scalability

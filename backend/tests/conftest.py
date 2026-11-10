@@ -1,4 +1,4 @@
-"""Shared test fixtures: in-memory SQLite DB, FastAPI client, fake AWS clients.
+"""Shared test fixtures: in-memory SQLite DB, FastAPI client, temp media dir.
 
 Test files should add feature-specific fixtures locally rather than editing
 this file, so parallel workstreams don't conflict.
@@ -54,39 +54,11 @@ def client(session_factory):
     app.dependency_overrides.clear()
 
 
-class FakeSQS:
-    """Minimal SQS stand-in recording sent messages."""
+@pytest.fixture(autouse=True)
+def media_dir(tmp_path, monkeypatch):
+    """Every test stores clip files in its own temporary folder."""
+    from app.config import get_settings
 
-    def __init__(self):
-        self.sent: list[dict] = []
-
-    def send_message(self, QueueUrl, MessageBody):
-        self.sent.append({"QueueUrl": QueueUrl, "MessageBody": MessageBody})
-        return {"MessageId": f"fake-{len(self.sent)}"}
-
-
-class FakeS3:
-    """Minimal S3 stand-in recording uploads."""
-
-    def __init__(self):
-        self.uploads: list[tuple] = []
-
-    def upload_file(self, Filename, Bucket, Key, ExtraArgs=None):
-        self.uploads.append((Filename, Bucket, Key, ExtraArgs))
-
-    def generate_presigned_url(self, op, Params=None, ExpiresIn=3600):
-        return f"https://fake-s3.local/{Params['Bucket']}/{Params['Key']}"
-
-
-@pytest.fixture()
-def fake_sqs(monkeypatch):
-    fake = FakeSQS()
-    monkeypatch.setattr("app.aws.sqs_client", lambda: fake)
-    return fake
-
-
-@pytest.fixture()
-def fake_s3(monkeypatch):
-    fake = FakeS3()
-    monkeypatch.setattr("app.aws.s3_client", lambda: fake)
-    return fake
+    path = tmp_path / "media"
+    monkeypatch.setattr(get_settings(), "media_dir", path)
+    return path

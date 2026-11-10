@@ -432,18 +432,6 @@ def worker_db(monkeypatch, session_factory):
     return session_factory
 
 
-@pytest.fixture()
-def worker_s3(monkeypatch):
-    uploads: list[tuple] = []
-
-    class _S3:
-        def upload_file(self, Filename, Bucket, Key, ExtraArgs=None):
-            uploads.append((Filename, Bucket, Key, ExtraArgs))
-
-    monkeypatch.setattr(worker_main, "s3_client", lambda: _S3())
-    return uploads
-
-
 def make_job(session_factory, render_spec: dict | None) -> str:
     with session_factory() as db:
         video = Video(
@@ -493,16 +481,15 @@ def summaries_from(caplog) -> list[dict]:
 
 
 def test_process_job_passes_render_spec_to_extraction(
-    monkeypatch, worker_db, worker_s3, caplog
+    monkeypatch, worker_db, media_dir, caplog
 ):
     spec_dict = spec_for(Layout.split, captions_enabled=True).model_dump(mode="json")
     job_id = make_job(worker_db, render_spec=spec_dict)
     calls = patch_extract(monkeypatch)
 
     with caplog.at_level(logging.INFO, logger="worker"):
-        outcome = worker_main.process_job(job_id)
+        worker_main.process_job(job_id)
 
-    assert outcome is worker_main.MessageOutcome.DELETE
     assert len(calls) == 1
     passed = calls[0]["render_spec"]
     assert isinstance(passed, RenderSpec)
@@ -516,11 +503,11 @@ def test_process_job_passes_render_spec_to_extraction(
     assert payload["transcribed"] is True
     assert payload["transcribe_seconds"] == 2.5
     assert payload["outcome"] == "completed"
-    assert len(worker_s3) == 1
+    assert (media_dir / "clips" / f"{job_id}.mp4").is_file()
 
 
 def test_process_job_null_render_spec_uses_passthrough(
-    monkeypatch, worker_db, worker_s3, caplog
+    monkeypatch, worker_db, media_dir, caplog
 ):
     job_id = make_job(worker_db, render_spec=None)
     calls = patch_extract(monkeypatch, mode="copy", transcribed=False)

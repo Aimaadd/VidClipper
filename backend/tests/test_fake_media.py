@@ -11,17 +11,10 @@ from sqlalchemy import select
 import app.ytdlp as ytdlp
 from app.config import get_settings
 from app.models import Video
-from app.ratelimit import reset_all_limiters
 
 WATCH_URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 JPEG_BYTES = b"\xff\xd8\xff\xe0fake-jpeg-payload"
 
-
-@pytest.fixture(autouse=True)
-def _fresh_rate_limits():
-    reset_all_limiters()
-    yield
-    reset_all_limiters()
 
 
 @pytest.fixture()

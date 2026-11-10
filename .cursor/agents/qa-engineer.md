@@ -21,8 +21,8 @@ Cover:
 - provider failures
 - yt-dlp failures
 - FFmpeg failures
-- S3 failures
-- SQS redelivery
+- disk/save failures
+- job retries and crash recovery
 - worker crash
 - duplicate jobs
 - timeout

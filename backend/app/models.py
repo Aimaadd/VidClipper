@@ -3,7 +3,7 @@ import secrets
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, DateTime, Enum, Float, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import JSON, DateTime, Enum, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -46,29 +46,6 @@ class PublishTarget(str, enum.Enum):
     instagram = "instagram"
 
 
-# Which Better Auth provider (account.providerId) backs each publish target's
-# token. Instagram is not a Better Auth provider (see platform_connections).
-# YouTube uploads use the Google connection's youtube.upload scope; X is the
-# "twitter" provider in Better Auth.
-AUTH_PROVIDER_FOR_TARGET: dict[PublishTarget, str] = {
-    PublishTarget.youtube: "google",
-    PublishTarget.tiktok: "tiktok",
-    PublishTarget.x: "twitter",
-}
-
-
-class User(Base):
-    __tablename__ = "users"
-
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    # Better Auth user id (JWT `sub`). One VidClipper account per auth user.
-    auth_user_id: Mapped[str] = mapped_column(String(64), unique=True, index=True)
-    email: Mapped[str | None] = mapped_column(String(320), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-
-    clips: Mapped[list["ClipJob"]] = relationship(back_populates="user")
-
-
 class Video(Base):
     __tablename__ = "videos"
     # One row per source video: concurrent resolves upsert instead of
@@ -98,7 +75,6 @@ class ClipJob(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     share_slug: Mapped[str] = mapped_column(String(16), unique=True, index=True, default=new_slug)
-    user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
     video_id: Mapped[str] = mapped_column(ForeignKey("videos.id"), index=True)
     start_seconds: Mapped[float] = mapped_column(Float)
     end_seconds: Mapped[float] = mapped_column(Float)
@@ -106,15 +82,22 @@ class ClipJob(Base):
         Enum(ClipStatus, native_enum=False, length=16), default=ClipStatus.queued, index=True
     )
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    s3_key: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # Clip poster frame in S3 (clips/{id}.jpg), set by the worker (P2-7).
-    thumb_s3_key: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # Coarse progress while status=processing: downloading|rendering|uploading
+    # Storage keys under settings.media_dir (clips/{id}.mp4 / clips/{id}.jpg),
+    # set by the worker on completion; the thumbnail is best-effort.
+    media_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    thumb_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Coarse progress while status=processing: downloading|rendering
     # (P2-8). Cleared on terminal states.
     phase: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # Vertical/caption render config (app.rendering.RenderSpec as JSON).
     # Null => original 16:9 passthrough (stream-copy path).
     render_spec: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Queue bookkeeping (see worker.main): processing attempts so far, and
+    # the earliest time a queued job may be picked up (retry backoff).
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    available_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     # Phase timestamps for SLO measurement (queue wait, processing time).
     processing_started_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
@@ -127,7 +110,6 @@ class ClipJob(Base):
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
     )
 
-    user: Mapped[User | None] = relationship(back_populates="clips")
     video: Mapped[Video] = relationship(back_populates="clips")
 
 
@@ -138,7 +120,6 @@ class PublishJob(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     clip_id: Mapped[str] = mapped_column(ForeignKey("clip_jobs.id"), index=True)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     target: Mapped[PublishTarget] = mapped_column(
         Enum(PublishTarget, native_enum=False, length=16)
     )
@@ -153,6 +134,10 @@ class PublishJob(Base):
     external_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     external_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    available_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     processing_started_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -165,31 +150,31 @@ class PublishJob(Base):
     )
 
     clip: Mapped[ClipJob] = relationship()
-    user: Mapped[User] = relationship()
 
 
 class PlatformConnection(Base):
-    """A first-party OAuth connection Better Auth does not manage (Instagram).
+    """Your OAuth connection to one publish target.
 
-    Better Auth-managed providers (Google/Twitch/TikTok/X) live in its own
-    `account` table and are read via app.connections, not stored here.
+    Single-tenant: at most one row per platform (a PublishTarget value),
+    created by the connect flow in app.routes.connections and shared by
+    every publish job.
     """
 
     __tablename__ = "platform_connections"
-    __table_args__ = (UniqueConstraint("user_id", "platform", name="uq_connection_user_platform"),)
+    __table_args__ = (UniqueConstraint("platform", name="uq_connection_platform"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     platform: Mapped[str] = mapped_column(String(32))
     access_token: Mapped[str] = mapped_column(Text)
+    refresh_token: Mapped[str | None] = mapped_column(Text, nullable=True)
     token_expires_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Space/comma-separated scopes the provider actually granted.
+    scope: Mapped[str | None] = mapped_column(Text, nullable=True)
     external_account_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     external_username: Mapped[str | None] = mapped_column(String(256), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
     )
-
-    user: Mapped[User] = relationship()

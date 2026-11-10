@@ -154,6 +154,7 @@ MP4_SAFE_AUDIO_CODECS = frozenset({"aac"})
 # Matched case-insensitively against yt-dlp stderr. Anything not matched here
 # is treated as retryable (network blips, 403/429/5xx, fragment errors, DNS).
 _PERMANENT_ERROR_MARKERS: tuple[tuple[str, str], ...] = (
+    ("live stream recording is not available", "This livestream has no recording to clip yet"),
     ("video unavailable", "Video unavailable"),
     ("has been removed", "Video unavailable"),
     ("has been deleted", "Video unavailable"),
@@ -181,9 +182,8 @@ _PERMANENT_ERROR_MARKERS: tuple[tuple[str, str], ...] = (
 class ClipExtractionError(RuntimeError):
     """Extraction failed.
 
-    ``retryable`` drives SQS message handling in the worker: retryable errors
-    keep the message so the visibility timeout redelivers it; permanent errors
-    fail the job and delete the message. ``stderr_tail`` keeps the raw yt-dlp
+    ``retryable`` drives the worker's queue handling: retryable errors requeue
+    the job with a backoff delay; permanent errors fail it. ``stderr_tail`` keeps the raw yt-dlp
     stderr for logs only — it must never be stored in user-visible fields.
     """
 
@@ -246,7 +246,7 @@ def classify_extraction_error(stderr: str) -> tuple[bool, str]:
     """Classify yt-dlp stderr into (retryable, sanitized reason).
 
     Unknown errors default to retryable so transient provider hiccups get the
-    benefit of SQS redelivery; only clearly-permanent failures short-circuit.
+    benefit of a retry; only clearly-permanent failures short-circuit.
     """
     lowered = stderr.lower()
     for marker, reason in _PERMANENT_ERROR_MARKERS:

@@ -47,7 +47,7 @@ VIDEO_CRF = "23"
 AUDIO_BITRATE = "128k"
 
 # Worst case is a 5-minute 1080x1920 software encode with four filter chains
-# on a small Fargate task; the SQS visibility heartbeat covers longer jobs.
+# on a modest CPU.
 RENDER_TIMEOUT_SECONDS = 600
 
 _PIP_POSITIONS = {

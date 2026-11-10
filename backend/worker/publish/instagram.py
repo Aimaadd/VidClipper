@@ -1,7 +1,8 @@
 """Instagram publisher: Graph API Reels via a media container.
 
-Pull-based: Instagram fetches the video from req.clip_public_url (the CDN /
-presigned S3 URL), so nothing is uploaded from the worker. Flow: create a
+Pull-based: Instagram fetches the video from req.clip_public_url (served by
+this API, so API_PUBLIC_URL must be publicly reachable, e.g. an HTTPS
+tunnel), so nothing is uploaded from the worker. Flow: create a
 REELS container -> poll its status_code until FINISHED -> media_publish.
 
 Requires an Instagram Business/Creator account (req.account_id is the IG
@@ -19,8 +20,8 @@ from worker.publish.base import PublishError, PublishRequest, PublishResult
 GRAPH_BASE = "https://graph.instagram.com/v21.0"
 
 # Bounded container polling: Instagram transcodes the pulled video; a stuck
-# container must eventually return (60 * 5s = 5 minutes max) so SQS
-# retry/DLQ semantics stay in charge.
+# container must eventually return (60 * 5s = 5 minutes max) so the
+# worker's retry handling stays in charge.
 STATUS_POLL_INTERVAL_SECONDS = 5.0
 STATUS_POLL_MAX_ATTEMPTS = 60
 

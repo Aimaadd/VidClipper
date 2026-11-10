@@ -16,11 +16,11 @@ Focus on:
 - malicious media
 - resource exhaustion
 - oversized clips
-- SQS abuse
+- job queue abuse
 - authentication
 - authorization
 - IDOR
-- S3 access
+- media file access (path traversal)
 - signed URLs
 - secrets
 - rate limiting

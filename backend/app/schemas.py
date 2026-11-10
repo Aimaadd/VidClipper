@@ -41,11 +41,13 @@ class ClipOut(BaseModel):
     end_seconds: float
     error: str | None
     clip_url: str | None = None
+    # Same file served as an attachment (the Download button).
+    download_url: str | None = None
     # Poster frame for the finished clip (None until generated / after expiry).
     thumbnail_url: str | None = None
-    # Coarse progress while processing: downloading|rendering|uploading.
+    # Coarse progress while processing: downloading|rendering.
     phase: str | None = None
-    # True when the clip outlived the S3 retention window; clip_url is None.
+    # True once the retention sweep deleted the files; URLs are None.
     expired: bool = False
     render_spec: RenderSpec | None = None
     created_at: datetime
@@ -58,12 +60,16 @@ class ClipOut(BaseModel):
 
 
 class ConnectionOut(BaseModel):
-    """One publish target's connection state for the current user."""
+    """One publish target's connection state on this instance."""
 
     target: PublishTarget
+    # The owner registered an OAuth app for this target (credentials set).
+    configured: bool
+    # Callback URL to register in the platform's OAuth app settings.
+    redirect_uri: str
     connected: bool
-    # Connected AND the token carries the scope needed to publish. A user can
-    # be connected for sign-in yet still need to reconnect granting upload.
+    # Connected AND the granted scope covers publishing. A connection made
+    # while declining the upload permission needs a reconnect.
     can_publish: bool
     username: str | None = None
 

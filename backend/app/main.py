@@ -1,6 +1,4 @@
-import logging
 import math
-from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
@@ -9,23 +7,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.config import get_settings
-from app.routes import clips, meta, publish, videos
+from app.routes import clips, connections, media, meta, publish, videos
 
-logger = logging.getLogger(__name__)
-
-
-@asynccontextmanager
-async def lifespan(_: FastAPI):
-    if not get_settings().jwks_url():
-        logger.warning(
-            "Auth disabled — all requests anonymous. "
-            "Set BETTER_AUTH_URL to enable session JWT verification; "
-            "never run production in this state."
-        )
-    yield
-
-
-app = FastAPI(title="VidClipper API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="VidClipper API", version="0.1.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -52,8 +36,10 @@ async def validation_error_handler(_: Request, exc: RequestValidationError) -> J
 
 app.include_router(videos.router)
 app.include_router(clips.router)
+app.include_router(connections.router)
 app.include_router(publish.router)
 app.include_router(meta.router)
+app.include_router(media.router)
 
 
 @app.get("/healthz")

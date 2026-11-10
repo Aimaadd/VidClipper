@@ -31,8 +31,8 @@ MAX_TITLE_CHARS = 2200
 # with its own Content-Range); at or below it, one whole-file chunk.
 CHUNK_SIZE_BYTES = 10 * 1024 * 1024
 
-# Bounded polling: a post stuck in processing must eventually return so SQS
-# retry/DLQ semantics stay in charge (60 * 5s = 5 minutes max).
+# Bounded polling: a post stuck in processing must eventually return so the
+# worker's retry handling stays in charge (60 * 5s = 5 minutes max).
 STATUS_POLL_INTERVAL_SECONDS = 5.0
 STATUS_POLL_MAX_ATTEMPTS = 60
 

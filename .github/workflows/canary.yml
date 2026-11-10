@@ -1,9 +1,8 @@
-# Extractor canary (P1-1 CI half): nightly per-platform probe of the real
-# yt-dlp pipeline. Extractor breakage (site changes, bot checks) is the #1
-# operational risk and is invisible until users hit it — a red nightly run
-# here means the extractor broke, independent of any deploy.
+# Extractor canary: nightly per-platform probe of the real yt-dlp pipeline.
+# YouTube/Twitch/Kick change without notice; a red run means a pinned
+# extractor dependency needs attention before clips start failing locally.
 #
-# Self-contained: no AWS access, no secrets. Runs the same code paths the
+# Self-contained: no secrets. Runs the same code paths the
 # API (app.ytdlp.fetch_metadata) and worker (worker.clipper.extract_clip) use.
 name: Extractor Canary
 
@@ -23,7 +22,7 @@ env:
   # This URL is only the fallback if that lookup fails.
   CANARY_KICK_CHANNEL: xqc
   CANARY_URL_KICK: https://kick.com/xqc/videos/0d1fd875-e94b-48fd-b648-030e6a27aac5
-  # Same PO-token companion production runs as a task sidecar; the service
+  # Same PO-token companion the compose stack runs; the service
   # container below serves it on localhost. Without it, YouTube bot-checks
   # datacenter runner IPs immediately.
   POT_PROVIDER_URL: http://localhost:4416

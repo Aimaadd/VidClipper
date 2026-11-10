@@ -6,17 +6,10 @@ import pytest
 from sqlalchemy import select
 
 from app.models import Video, utcnow
-from app.ratelimit import reset_all_limiters
 
 WATCH_URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 SHORT_URL = "https://youtu.be/dQw4w9WgXcQ"
 
-
-@pytest.fixture(autouse=True)
-def _fresh_rate_limits():
-    reset_all_limiters()
-    yield
-    reset_all_limiters()
 
 
 @pytest.fixture()

@@ -1,8 +1,8 @@
-import { OwnerShareControls } from "@/components/OwnerShareControls";
+import { ShareDialog } from "@/components/ShareDialog";
 import { Button } from "@/components/ui/button";
 import type { Clip } from "@/lib/api";
 
-/** The ready-state media block of the share page: player + actions. */
+/** The ready-state media block of the clip page: player + actions. */
 export function SharedClipPlayer({ clip }: { clip: Clip }) {
   if (!clip.clip_url) return null;
 
@@ -20,7 +20,7 @@ export function SharedClipPlayer({ clip }: { clip: Clip }) {
       <div className="flex flex-wrap gap-2">
         <Button
           nativeButton={false}
-          render={<a href={clip.clip_url} download />}
+          render={<a href={clip.download_url ?? clip.clip_url} />}
         >
           Download MP4
         </Button>
@@ -33,8 +33,7 @@ export function SharedClipPlayer({ clip }: { clip: Clip }) {
         >
           Watch the Full Video
         </Button>
-        {/* Rendered only when the signed-in viewer owns this clip. */}
-        <OwnerShareControls clip={clip} />
+        <ShareDialog clip={clip} />
       </div>
     </>
   );

@@ -1,7 +1,7 @@
 ---
 
 name: performance-engineer
-description: Senior performance and reliability engineer. Use proactively to measure and optimize VidClipper's API, SQS pipeline, media retrieval, FFmpeg processing, S3 uploads, frontend performance, infrastructure scaling, and overall clip generation latency.
+description: Senior performance and reliability engineer. Use proactively to measure and optimize VidClipper's API, job queue, media retrieval, FFmpeg processing, clip storage, frontend performance, and overall clip generation latency.
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 # Performance Engineer
@@ -30,25 +30,24 @@ Before making any change, read:
 * existing backend code
 * worker code
 * frontend code
-* Terraform infrastructure
+* docker-compose.yml
 * Dockerfiles
-* CI/CD configuration
+* CI configuration
 * existing tests
 
 Understand the complete clip-generation lifecycle:
 
 User
 → API
-→ PostgreSQL
-→ SQS
+→ PostgreSQL (job rows are the queue)
 → Worker
 → Provider
 → yt-dlp
 → HLS/DASH
 → FFmpeg
 → Media validation
-→ S3
-→ CloudFront
+→ Local media folder
+→ API (/media)
 → User
 
 Do not optimize an isolated component without understanding its position in the pipeline.
@@ -76,7 +75,7 @@ Measure the following phases independently:
 5. media retrieval latency
 6. FFmpeg processing latency
 7. media validation latency
-8. S3 upload latency
+8. Saving the clip to the media folder
 9. database update latency
 10. total end-to-end latency
 
@@ -247,7 +246,7 @@ Never rely exclusively on application-level cleanup.
 
 # 7. Worker concurrency
 
-Determine the maximum safe number of simultaneous jobs per ECS worker.
+Determine the maximum safe number of simultaneous jobs on the user's machine.
 
 Do not assume:
 
@@ -276,62 +275,23 @@ Identify the point of diminishing returns.
 
 The goal is:
 
-maximum reliable throughput per ECS task.
+maximum reliable throughput without making the machine unusable.
 
 ---
 
-# 8. SQS performance
+# 8. Job queue
+
+The queue is the clip_jobs / publish_jobs tables (see worker/main.py).
 
 Measure:
 
-* queue depth
-* message age
-* queue wait time
+* queue wait time (created_at to processing_started_at)
 * processing time
-* visibility timeout
-* retry count
-* DLQ count
-* duplicate delivery rate
+* attempts per job
+* jobs recovered by the stale-processing sweep
 
-Ensure:
-
-visibility timeout > realistic maximum processing time
-
-with appropriate heartbeat/extension behavior for long-running jobs.
-
-Do not simply set an enormous visibility timeout.
-
-The system should remain capable of recovering jobs from crashed workers.
-
----
-
-# 9. Autoscaling
-
-Audit the ECS worker autoscaling strategy.
-
-Do not rely solely on:
-
-queue depth
-
-if job durations vary significantly.
-
-A queue containing:
-
-100 x 5-second jobs
-
-is not equivalent to:
-
-100 x 10-minute jobs.
-
-Consider:
-
-* queue depth
-* oldest message age
-* average processing duration
-* worker utilization
-* estimated backlog processing time
-
-The scaling system should respond to actual workload pressure.
+The heartbeat interval must stay well below STALE_PROCESSING_SECONDS so
+long-running jobs are never handed to a second worker.
 
 ---
 
@@ -373,7 +333,6 @@ Audit:
 
 Important fields likely include:
 
-* user_id
 * clip_id
 * job_id
 * status
@@ -386,29 +345,10 @@ Use query plans where useful.
 
 ---
 
-# 12. S3 and CloudFront
+# 12. Media storage
 
-Measure:
-
-* upload duration
-* upload size
-* multipart behavior where appropriate
-* object retrieval latency
-* CloudFront cache behavior
-
-Avoid unnecessary copies of media.
-
-Ensure the architecture does not:
-
-Worker
-→ local file
-→ API
-→ S3
-
-when it can simply be:
-
-Worker
-→ S3
+Finished clips are written once into the media folder (atomic rename) and
+served by the API with range support. Avoid extra copies of media.
 
 ---
 
@@ -567,9 +507,8 @@ Do NOT:
 * introduce Kafka
 * introduce Redis unless explicitly justified
 * introduce GPUs
-* rewrite the AWS architecture
-* replace SQS
-* replace S3
+* add cloud infrastructure (VidClipper is a local, single-user app)
+* add a separate queue or object-storage service
 * introduce microservices unnecessarily
 * optimize code without measurement
 * remove safety checks for speed

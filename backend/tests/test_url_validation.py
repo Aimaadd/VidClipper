@@ -21,6 +21,9 @@ ACCEPTED = [
     ("https://www.youtube.com/shorts/abc-DEF_1234", Platform.youtube, "abc-DEF_1234"),
     ("https://youtube.com/shorts/abc-DEF_1234?feature=share", Platform.youtube, "abc-DEF_1234"),
     ("https://m.youtube.com/shorts/abc-DEF_1234/", Platform.youtube, "abc-DEF_1234"),
+    # Livestream permalinks (past streams are clippable VODs)
+    ("https://www.youtube.com/live/jfKfPfyJRdk", Platform.youtube, "jfKfPfyJRdk"),
+    ("https://youtube.com/live/jfKfPfyJRdk?si=abc&t=120", Platform.youtube, "jfKfPfyJRdk"),
     # Twitch VODs
     ("https://www.twitch.tv/videos/2280161269", Platform.twitch, "2280161269"),
     ("https://twitch.tv/videos/2280161269", Platform.twitch, "2280161269"),
@@ -42,7 +45,7 @@ REJECTED = [
     "https://www.youtube.com/results?search_query=cats",
     "https://www.youtube.com/channel/UCabcdef123456",
     "https://www.youtube.com/c/SomeChannel",
-    "https://www.youtube.com/live/dQw4w9WgXcQ",
+    "https://www.youtube.com/@SomeChannel/live",  # channel live page, not a video id
     "https://www.youtube.com/",
     "https://www.youtube.com/watch?list=PLabc123",  # watch page without v=
     "https://youtu.be/",

@@ -8,7 +8,7 @@ export type { RenderSpec } from "@/lib/render-spec";
 export type Platform = "youtube" | "twitch" | "kick";
 export type ClipStatus = "queued" | "processing" | "completed" | "failed";
 /** Coarse progress reported by the worker while a clip is processing. */
-export type ClipPhase = "downloading" | "rendering" | "uploading";
+export type ClipPhase = "downloading" | "rendering";
 
 export interface Video {
   id: string;
@@ -29,6 +29,8 @@ export interface Clip {
   end_seconds: number;
   error: string | null;
   clip_url: string | null;
+  /** Same file served as an attachment (the Download button). */
+  download_url?: string | null;
   /** Poster frame for the finished clip; null until generated/after expiry. */
   thumbnail_url?: string | null;
   /** Present while queued/processing when the worker reports progress. */
@@ -57,6 +59,10 @@ export type PublishStatus = "queued" | "processing" | "completed" | "failed";
 
 export interface Connection {
   target: PublishTarget;
+  /** An OAuth app is registered for this target (credentials set). */
+  configured: boolean;
+  /** Callback URL to register in the platform's OAuth app settings. */
+  redirect_uri: string;
   connected: boolean;
   can_publish: boolean;
   username: string | null;
@@ -87,18 +93,13 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(
-  path: string,
-  init: RequestInit = {},
-  token?: string | null,
-): Promise<T> {
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     // Only requests with a body carry Content-Type: setting it on GETs turns
     // them into non-simple CORS requests and forces a preflight per call.
     ...(init.body != null ? { "Content-Type": "application/json" } : {}),
     ...(init.headers as Record<string, string>),
   };
-  if (token) headers["Authorization"] = `Bearer ${token}`;
 
   const res = await fetch(`${API_URL}${path}`, { ...init, headers });
   if (!res.ok) {
@@ -139,23 +140,18 @@ export function createClip(
   videoId: string,
   startSeconds: number,
   endSeconds: number,
-  token?: string | null,
   renderSpec?: RenderSpec | null,
 ): Promise<Clip> {
-  return request<Clip>(
-    "/api/clips",
-    {
-      method: "POST",
-      body: JSON.stringify({
-        video_id: videoId,
-        start_seconds: startSeconds,
-        end_seconds: endSeconds,
-        // Omitted entirely for the original 16:9 stream-copy path.
-        ...(renderSpec ? { render_spec: renderSpec } : {}),
-      }),
-    },
-    token,
-  );
+  return request<Clip>("/api/clips", {
+    method: "POST",
+    body: JSON.stringify({
+      video_id: videoId,
+      start_seconds: startSeconds,
+      end_seconds: endSeconds,
+      // Omitted entirely for the original 16:9 stream-copy path.
+      ...(renderSpec ? { render_spec: renderSpec } : {}),
+    }),
+  });
 }
 
 /**
@@ -167,52 +163,46 @@ export function frameUrl(videoId: string, tSeconds: number): string {
   return `${API_URL}/api/videos/${videoId}/frame?t=${t}`;
 }
 
-export function getClip(clipId: string, token?: string | null): Promise<Clip> {
-  // Owned clips 404 without the owner's token, so polls must send it.
-  return request<Clip>(`/api/clips/${clipId}`, {}, token);
+export function getClip(clipId: string): Promise<Clip> {
+  return request<Clip>(`/api/clips/${clipId}`);
+}
+
+/** Batch read (newest first); unknown ids are skipped. At most 100 ids. */
+export function getClips(clipIds: string[]): Promise<Clip[]> {
+  if (clipIds.length === 0) return Promise.resolve([]);
+  return request<Clip[]>(`/api/clips?ids=${clipIds.map(encodeURIComponent).join(",")}`);
 }
 
 export function getSharedClip(slug: string): Promise<Clip> {
   return request<Clip>(`/api/clips/share/${slug}`);
 }
 
-export function listMyClips(token: string): Promise<Clip[]> {
-  return request<Clip[]>("/api/clips/mine", {}, token);
-}
-
-export function listConnections(token: string | null): Promise<Connection[]> {
-  return request<Connection[]>("/api/connections", {}, token);
+export function listConnections(): Promise<Connection[]> {
+  return request<Connection[]>("/api/connections");
 }
 
 export function publishClip(
   clipId: string,
   targets: PublishRequestTarget[],
-  token: string | null,
 ): Promise<PublishJob[]> {
-  return request<PublishJob[]>(
-    `/api/clips/${clipId}/publish`,
-    { method: "POST", body: JSON.stringify({ targets }) },
-    token,
-  );
+  return request<PublishJob[]>(`/api/clips/${clipId}/publish`, {
+    method: "POST",
+    body: JSON.stringify({ targets }),
+  });
 }
 
-export function listClipPublishes(
-  clipId: string,
-  token: string | null,
-): Promise<PublishJob[]> {
-  return request<PublishJob[]>(`/api/clips/${clipId}/publishes`, {}, token);
+export function listClipPublishes(clipId: string): Promise<PublishJob[]> {
+  return request<PublishJob[]>(`/api/clips/${clipId}/publishes`);
 }
 
-export function disconnectInstagram(token: string | null): Promise<void> {
-  return request<void>("/api/connections/instagram", { method: "DELETE" }, token);
+export function disconnect(target: PublishTarget): Promise<void> {
+  return request<void>(`/api/connections/${target}`, { method: "DELETE" });
 }
 
 /**
- * Instagram connects via an API-side OAuth redirect, not XHR, so this is a
- * plain URL to navigate to. Auth rides on session cookies (same-site
- * deploys); an Authorization header cannot be attached to a top-level
- * navigation.
+ * Connecting is a top-level navigation to the API, which redirects to the
+ * platform's consent screen and back to /accounts.
  */
-export function instagramConnectUrl(): string {
-  return `${API_URL}/api/connect/instagram`;
+export function connectUrl(target: PublishTarget): string {
+  return `${API_URL}/api/connect/${target}`;
 }

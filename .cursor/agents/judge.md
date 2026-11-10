@@ -18,7 +18,7 @@ Check:
 - provider behavior
 - API
 - database
-- SQS
+- the job queue
 - worker reliability
 - frontend
 - UX

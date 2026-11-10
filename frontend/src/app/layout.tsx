@@ -28,8 +28,6 @@ export const viewport: Viewport = {
   ],
 };
 
-// Better Auth's React client is hook-based (nanostores under the hood), so
-// no provider wrapper is needed around the tree.
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html

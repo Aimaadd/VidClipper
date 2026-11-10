@@ -12,24 +12,26 @@ Before changing code:
 
 ## Architecture rules
 
-Do not replace:
+VidClipper is a local, single-user app. There are no accounts and no
+hosting; do not design for multiple users, multi-tenancy, or deployment.
 
-- AWS
-- ECS
-- SQS
-- S3
-- CloudFront
-- PostgreSQL
-- FastAPI
+Keep:
+
+- FastAPI + worker in Docker Compose
+- PostgreSQL (application state, and its job rows are the queue)
+- the local media folder for clip files
 - Next.js
 
 Do not introduce:
 
+- cloud services or deployment infrastructure
+- user accounts, authentication, or per-user rate limiting
+- a separate queue or object-storage service
 - Kubernetes
 - Kafka
 - unnecessary microservices
 - GPU infrastructure
-- unnecessary Redis infrastructure
+- Redis
 
 ## Engineering principles
 
@@ -81,7 +83,6 @@ Protect against:
 - resource exhaustion
 - oversized downloads
 - arbitrary FFmpeg arguments
-- unauthorized clip access
 
 Never use shell=True.
 

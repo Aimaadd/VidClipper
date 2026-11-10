@@ -3,30 +3,10 @@
 import pytest
 from sqlalchemy import select
 
-from app.auth import get_current_user_optional
-from app.main import app
-from app.models import ClipJob, User, Video
-from app.ratelimit import reset_all_limiters
+from app.models import ClipJob, Video
 
 CLIPS_URL = "/api/clips"
 
-
-@pytest.fixture(autouse=True)
-def _fresh_rate_limits():
-    reset_all_limiters()
-    yield
-    reset_all_limiters()
-
-
-@pytest.fixture(autouse=True)
-def authed(db_session):
-    # Clip creation requires sign-in; authenticate every request in this module.
-    user = User(auth_user_id="render_req_user", email="render@example.com")
-    db_session.add(user)
-    db_session.commit()
-    app.dependency_overrides[get_current_user_optional] = lambda: user
-    yield user
-    app.dependency_overrides.pop(get_current_user_optional, None)
 
 
 @pytest.fixture()
@@ -78,7 +58,7 @@ def _body(video: Video, render_spec: dict | None = None) -> dict:
 class TestRenderSpecStorage:
     @pytest.mark.parametrize("layout", ["split", "pip", "fill", "crop"])
     def test_valid_spec_is_stored_and_round_trips(
-        self, client, db_session, video, fake_sqs, layout
+        self, client, db_session, video, layout
     ):
         spec = VALID_SPECS[layout]
         resp = client.post(CLIPS_URL, json=_body(video, spec))
@@ -92,9 +72,9 @@ class TestRenderSpecStorage:
         assert clip.render_spec["layout"] == layout
         # Persisted JSON must round-trip through the response shape exactly.
         assert out["render_spec"] == clip.render_spec
-        assert len(fake_sqs.sent) == 1
+        assert db_session.query(ClipJob).count() == 1
 
-    def test_region_coordinates_persist_exactly(self, client, db_session, video, fake_sqs):
+    def test_region_coordinates_persist_exactly(self, client, db_session, video):
         resp = client.post(CLIPS_URL, json=_body(video, VALID_SPECS["split"]))
         clip = db_session.scalar(select(ClipJob).where(ClipJob.id == resp.json()["id"]))
         assert clip.render_spec["regions"]["camera"] == {
@@ -105,65 +85,65 @@ class TestRenderSpecStorage:
         }
         assert clip.render_spec["captions"] == {"enabled": True, "preset": "bold_center"}
 
-    def test_null_render_spec_stays_none(self, client, db_session, video, fake_sqs):
+    def test_null_render_spec_stays_none(self, client, db_session, video):
         resp = client.post(CLIPS_URL, json={**_body(video), "render_spec": None})
         assert resp.status_code == 201
         assert resp.json()["render_spec"] is None
         clip = db_session.scalar(select(ClipJob).where(ClipJob.id == resp.json()["id"]))
         assert clip.render_spec is None
 
-    def test_absent_render_spec_stays_none(self, client, db_session, video, fake_sqs):
+    def test_absent_render_spec_stays_none(self, client, db_session, video):
         resp = client.post(CLIPS_URL, json=_body(video))
         assert resp.status_code == 201
         assert resp.json()["render_spec"] is None
 
 
 class TestRenderSpecRejection:
-    def _assert_rejected_cleanly(self, resp, db_session, fake_sqs):
+    def _assert_rejected_cleanly(self, resp, db_session):
         assert resp.status_code == 422
         assert db_session.scalar(select(ClipJob)) is None
-        assert fake_sqs.sent == []
+        assert db_session.query(ClipJob).count() == 0
 
-    def test_split_missing_camera_region(self, client, db_session, video, fake_sqs):
+    def test_split_missing_camera_region(self, client, db_session, video):
         spec = {"layout": "split", "regions": {"screen": REGION_FULL}}
         resp = client.post(CLIPS_URL, json=_body(video, spec))
-        self._assert_rejected_cleanly(resp, db_session, fake_sqs)
+        self._assert_rejected_cleanly(resp, db_session)
         assert "camera" in str(resp.json()["detail"])
 
-    def test_region_out_of_bounds(self, client, db_session, video, fake_sqs):
+    def test_region_out_of_bounds(self, client, db_session, video):
         spec = {
             "layout": "crop",
             "regions": {"screen": {"x": 0.8, "y": 0, "w": 0.5, "h": 1}},
         }
         resp = client.post(CLIPS_URL, json=_body(video, spec))
-        self._assert_rejected_cleanly(resp, db_session, fake_sqs)
+        self._assert_rejected_cleanly(resp, db_session)
 
-    def test_bad_layout_enum(self, client, db_session, video, fake_sqs):
+    def test_bad_layout_enum(self, client, db_session, video):
         spec = {"layout": "diagonal", "regions": {"screen": REGION_FULL}}
         resp = client.post(CLIPS_URL, json=_body(video, spec))
-        self._assert_rejected_cleanly(resp, db_session, fake_sqs)
+        self._assert_rejected_cleanly(resp, db_session)
 
-    def test_zero_size_region(self, client, db_session, video, fake_sqs):
+    def test_zero_size_region(self, client, db_session, video):
         spec = {
             "layout": "crop",
             "regions": {"screen": {"x": 0, "y": 0, "w": 0, "h": 1}},
         }
         resp = client.post(CLIPS_URL, json=_body(video, spec))
-        self._assert_rejected_cleanly(resp, db_session, fake_sqs)
+        self._assert_rejected_cleanly(resp, db_session)
 
-    def test_bad_caption_preset(self, client, db_session, video, fake_sqs):
+    def test_bad_caption_preset(self, client, db_session, video):
         spec = {
             "layout": "fill",
             "regions": {"screen": REGION_FULL},
             "captions": {"enabled": True, "preset": "comic_sans_rainbow"},
         }
         resp = client.post(CLIPS_URL, json=_body(video, spec))
-        self._assert_rejected_cleanly(resp, db_session, fake_sqs)
+        self._assert_rejected_cleanly(resp, db_session)
 
 
 class TestExistingValidationStillApplies:
     def test_duration_over_max_rejected_with_valid_spec(
-        self, client, db_session, video, fake_sqs
+        self, client, db_session, video
     ):
         body = {
             "video_id": video.id,
@@ -175,10 +155,10 @@ class TestExistingValidationStillApplies:
         assert resp.status_code == 422
         assert "limited" in resp.json()["detail"]
         assert db_session.scalar(select(ClipJob)) is None
-        assert fake_sqs.sent == []
+        assert db_session.query(ClipJob).count() == 0
 
     def test_range_beyond_video_end_rejected_with_valid_spec(
-        self, client, db_session, video, fake_sqs
+        self, client, db_session, video
     ):
         body = {
             "video_id": video.id,
@@ -188,4 +168,4 @@ class TestExistingValidationStillApplies:
         }
         resp = client.post(CLIPS_URL, json=body)
         assert resp.status_code == 422
-        assert fake_sqs.sent == []
+        assert db_session.query(ClipJob).count() == 0

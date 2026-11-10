@@ -1,4 +1,4 @@
-"""Preview-frame endpoint: happy path, validation, busy/rate-limit, argv safety.
+"""Preview-frame endpoint: happy path, validation, busy, argv safety.
 
 The yt-dlp/ffmpeg grab helper is mocked (or its subprocess.run faked) so no
 real network or subprocess runs.
@@ -13,18 +13,11 @@ import pytest
 import app.ytdlp as ytdlp
 from app.config import get_settings
 from app.models import Video
-from app.ratelimit import reset_all_limiters
 from app.ytdlp import FrameGrabError, ResolverBusyError
 
 JPEG_BYTES = b"\xff\xd8\xff\xe0fake-jpeg-payload"
 WATCH_URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 
-
-@pytest.fixture(autouse=True)
-def _fresh_rate_limits():
-    reset_all_limiters()
-    yield
-    reset_all_limiters()
 
 
 @pytest.fixture()
@@ -105,18 +98,6 @@ class TestFrameEndpoint:
         resp = client.get(_frame_url(video))
         assert resp.status_code == 422
         assert resp.json()["detail"] == "Video is private"
-
-    def test_per_ip_rate_limit_is_429(self, client, video, fake_grab, monkeypatch):
-        monkeypatch.setattr(get_settings(), "frame_grab_rate_per_min", 3)
-        headers = {"X-Forwarded-For": "203.0.113.5"}
-        for _ in range(3):
-            assert client.get(_frame_url(video), headers=headers).status_code == 200
-        resp = client.get(_frame_url(video), headers=headers)
-        assert resp.status_code == 429
-        assert int(resp.headers["Retry-After"]) >= 1
-        # A different IP still has budget.
-        other = client.get(_frame_url(video), headers={"X-Forwarded-For": "198.51.100.7"})
-        assert other.status_code == 200
 
 
 class TestFrameCommandBuilders:

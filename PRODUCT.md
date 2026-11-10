@@ -2,21 +2,21 @@
 
 ## Product
 
-VidClipper allows users to create shareable video clips from
-YouTube, Twitch and Kick without downloading the entire source video.
+VidClipper is a local app for cutting short clips out of long YouTube,
+Twitch and Kick videos without downloading the entire source video. It runs
+on your own machine for one person: there are no accounts and no hosting.
 
 User flow:
 
-1. Paste video URL.
+1. Paste a video URL.
 2. Resolve metadata.
 3. Preview/scrub the source video when supported.
 4. Select start/end timestamps.
-5. Create clip.
-6. Worker fetches only the required media segments.
+5. Create the clip.
+6. The worker fetches only the required media segments.
 7. FFmpeg processes the clip.
-8. Clip is uploaded to S3.
-9. CloudFront serves the finished MP4.
-10. User receives a shareable clip URL.
+8. The clip is saved to the local media folder.
+9. Watch, download, or publish it from the app.
 
 ## Core value proposition
 
@@ -24,48 +24,38 @@ Fast clipping without downloading entire multi-hour videos.
 
 ## Vertical clips and captions
 
-Beyond the original 16:9 clip, users can render a vertical 9:16 clip for
+Beyond the original 16:9 clip, you can render a vertical 9:16 clip for
 TikTok/Reels/Shorts:
 
 - Layout templates: split (facecam over gameplay), picture-in-picture,
   blurred-background fill, and full crop.
-- Users position the facecam/gameplay crop regions manually on a preview
-  frame of the source (no computer vision needed).
-- Optional burned-in auto-captions, transcribed on-worker with
+- Crop regions are positioned manually on a preview frame of the source.
+- Optional burned-in auto-captions, transcribed on the worker with
   faster-whisper (CPU, no GPU), styled via presets.
 
 Vertical/caption clips are always a re-encode (they cannot stream-copy), so
-they are heavier and are the natural paid-tier feature.
+they take longer than original-format clips.
 
-## Accounts and publishing
+## Publishing
 
-Sign-in and account linking are handled by Better Auth (self-hosted in the
-Next.js app, data in our Postgres) with email/password + Google login, and
-account linking for Twitch, TikTok, X, and Kick (Twitch/Kick are sign-in and
-linking only — no upload API). Users can link multiple providers to one
-VidClipper account via the Connected Accounts UI.
+Connect your YouTube, TikTok, X and Instagram accounts once on the Accounts
+page; the backend runs each platform's OAuth flow and stores the tokens.
+From a finished clip you can publish directly to YouTube Shorts, TikTok, X
+and Instagram Reels. Publishing runs as jobs on the same worker and queue as
+clip extraction (same retries and crash recovery), and the worker refreshes
+expired tokens. Each platform needs an OAuth app you register yourself; see
+docs/PUBLISHING-SETUP.md.
 
-From a finished clip, signed-in users can publish directly to YouTube Shorts,
-TikTok, X, and Instagram Reels. Publishing runs as jobs on the existing SQS
-worker (same retry/DLQ/heartbeat/sweep machinery as clip extraction). Tokens
-for Google/TikTok/X are stored by Better Auth in our Postgres and refreshed by
-the worker; Instagram uses a first-party Business Login connection. Copy-link and an X web-intent remain as
-no-connection fallbacks. Public posting on each platform depends on that
-platform's app review/audit (see docs/SSO-SETUP.md); the flow is fully
-functional in each platform's dev/sandbox tier before then.
+My Clips lists the clips created in your browser.
 
 ## Constraints
 
-- Maximum clip duration: 5 minutes.
+- Maximum clip duration: 5 minutes; maximum source length: 6 hours.
 - YouTube, Twitch and Kick.
 - Kick does not have an embeddable player.
-- API must remain stateless.
-- Workers must be independently scalable.
-- SQS is the job queue.
-- S3 stores finished clips.
-- CloudFront serves clips.
-- PostgreSQL stores application state.
-- ECS Fargate runs API, worker and frontend.
+- Single user on one machine.
+- PostgreSQL stores application state, and its job rows are the queue.
+- Finished clips are files in the local media folder, served by the API.
 
 ## Product priorities
 
@@ -73,14 +63,10 @@ functional in each platform's dev/sandbox tier before then.
 2. Clip generation speed
 3. Low bandwidth consumption
 4. Excellent UX
-5. Security
-6. Low infrastructure cost
-7. Scalability
+5. Simple to run (one `docker compose up` plus the frontend)
 
 ## Non-goals
 
-Do not introduce Kubernetes.
-Do not replace SQS with Kafka.
-Do not replace AWS with another cloud.
-Do not introduce unnecessary microservices.
-Do not download entire source videos.
+- Multiple users, accounts, or access control.
+- Hosting, cloud deployment, or scaling across machines.
+- Downloading entire source videos.

@@ -5,17 +5,10 @@ import threading
 import pytest
 
 import app.ytdlp as ytdlp
-from app.ratelimit import reset_all_limiters
 from app.ytdlp import ResolverBusyError
 
 WATCH_URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 
-
-@pytest.fixture(autouse=True)
-def _fresh_rate_limits():
-    reset_all_limiters()
-    yield
-    reset_all_limiters()
 
 
 def test_fetch_metadata_raises_busy_when_semaphore_exhausted(monkeypatch):

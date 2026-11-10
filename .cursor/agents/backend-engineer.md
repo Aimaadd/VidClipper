@@ -10,7 +10,7 @@ Own:
 - PostgreSQL
 - Alembic
 - Better Auth
-- SQS integration
+- the database-backed job queue (worker/main.py)
 - job state machine
 - idempotency
 - authorization

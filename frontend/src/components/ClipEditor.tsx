@@ -6,7 +6,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { IndeterminateProgress } from "@/components/IndeterminateProgress";
 import { OutputSettings } from "@/components/OutputSettings";
 import { ShareDialog } from "@/components/ShareDialog";
-import { SignInDialog } from "@/components/SignInDialog";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -20,11 +19,9 @@ import {
   DEFAULT_APP_CONFIG,
   createClip,
   getAppConfig,
-  getClip,
   type Clip,
   type Video,
 } from "@/lib/api";
-import { useAuthToken } from "@/lib/auth-context";
 import { clampClipRange } from "@/lib/clip-range";
 import {
   defaultOutputState,
@@ -39,6 +36,7 @@ import {
   phaseLabel,
   sliderLargeStep,
 } from "@/lib/format";
+import { addToHistory } from "@/lib/history";
 import { usePollClip } from "@/lib/use-poll-clip";
 
 interface Props {
@@ -76,14 +74,7 @@ export function ClipEditor({ video }: Props) {
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [output, setOutput] = useState<OutputState>(defaultOutputState);
-  const { getToken, isSignedIn } = useAuthToken();
-  // Owned clips are only readable by their owner: every poll must carry the
-  // auth token, or signed-in users' status checks 404 forever.
-  const pollWithToken = useCallback(
-    async (id: string) => getClip(id, await getToken()),
-    [getToken],
-  );
-  const { clip, timedOut } = usePollClip(createdClip, pollWithToken);
+  const { clip, timedOut } = usePollClip(createdClip);
 
   const [start, end] = range;
   const clipLength = end - start;
@@ -115,15 +106,14 @@ export function ClipEditor({ video }: Props) {
     setError(null);
     setCreatedClip(null);
     try {
-      const token = await getToken();
       // Null render spec = the original 16:9 stream-copy path.
       const created = await createClip(
         video.id,
         start,
         end,
-        token,
         renderSpecFromState(output),
       );
+      addToHistory(created.id);
       setCreatedClip(created);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to create clip");
@@ -279,26 +269,17 @@ export function ClipEditor({ video }: Props) {
           </div>
 
           <div className="flex flex-col gap-2 border-t pt-5">
-            {isSignedIn ? (
-              <Button
-                onClick={submit}
-                disabled={
-                  creating ||
-                  clipLength <= 0 ||
-                  clipLength > maxClipSeconds ||
-                  !isOutputReady(output)
-                }
-              >
-                {creating ? "Submitting…" : `Create ${formatTime(clipLength)} Clip`}
-              </Button>
-            ) : (
-              <SignInDialog
-                triggerVariant="default"
-                triggerClassName="w-full"
-                triggerLabel={`Sign In to Create ${formatTime(clipLength)} Clip`}
-                description="Create an account or sign in to render and publish your clip."
-              />
-            )}
+            <Button
+              onClick={submit}
+              disabled={
+                creating ||
+                clipLength <= 0 ||
+                clipLength > maxClipSeconds ||
+                !isOutputReady(output)
+              }
+            >
+              {creating ? "Submitting…" : `Create ${formatTime(clipLength)} Clip`}
+            </Button>
             <p className="text-center text-xs text-muted-foreground">
               {output.mode === "vertical"
                 ? "Vertical clips are re-encoded to 1080×1920 and take a little longer to process."
@@ -322,17 +303,6 @@ export function ClipEditor({ video }: Props) {
 
 function ClipProgress({ clip, timedOut }: { clip: Clip; timedOut: boolean }) {
   const pending = clip.status === "queued" || clip.status === "processing";
-  const [copied, setCopied] = useState(false);
-  const shareUrl =
-    typeof window !== "undefined"
-      ? `${window.location.origin}/c/${clip.share_slug}`
-      : `/c/${clip.share_slug}`;
-
-  const copyShareLink = async () => {
-    await navigator.clipboard.writeText(shareUrl);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
 
   return (
     <div className="flex flex-col gap-3">
@@ -371,22 +341,8 @@ function ClipProgress({ clip, timedOut }: { clip: Clip; timedOut: boolean }) {
         <>
           <p className="text-sm text-muted-foreground">
             This is taking longer than expected. Your clip is still being
-            processed — check back later.
+            processed — it will appear in My Clips when it&rsquo;s ready.
           </p>
-          <div className="flex flex-wrap gap-2">
-            <Button variant="outline" onClick={copyShareLink}>
-              <span aria-live="polite">
-                {copied ? "Copied" : "Copy Share Link"}
-              </span>
-            </Button>
-            <Button
-              variant="ghost"
-              nativeButton={false}
-              render={<a href={`/c/${clip.share_slug}`} target="_blank" />}
-            >
-              Open Share Page
-            </Button>
-          </div>
         </>
       )}
 
@@ -404,22 +360,17 @@ function ClipProgress({ clip, timedOut }: { clip: Clip; timedOut: boolean }) {
           <div className="flex flex-wrap gap-2">
             <Button
               nativeButton={false}
-              render={<a href={clip.clip_url} download />}
+              render={<a href={clip.download_url ?? clip.clip_url} />}
             >
               Download MP4
             </Button>
             <ShareDialog clip={clip} />
-            <Button variant="outline" onClick={copyShareLink}>
-              <span aria-live="polite">
-                {copied ? "Copied" : "Copy Share Link"}
-              </span>
-            </Button>
             <Button
               variant="ghost"
               nativeButton={false}
-              render={<a href={`/c/${clip.share_slug}`} target="_blank" />}
+              render={<a href={`/c/${clip.share_slug}`} />}
             >
-              Open Share Page
+              Open Clip Page
             </Button>
           </div>
         </>

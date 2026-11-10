@@ -1,8 +1,7 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
-
-import { SignInDialog } from "@/components/SignInDialog";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -17,8 +16,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import {
-  disconnectInstagram,
-  instagramConnectUrl,
+  connectUrl,
   listClipPublishes,
   listConnections,
   publishClip,
@@ -27,9 +25,6 @@ import {
   type PublishJob,
   type PublishTarget,
 } from "@/lib/api";
-import { linkProvider } from "@/lib/auth-client";
-import { useAuthToken } from "@/lib/auth-context";
-import { providerForTarget } from "@/lib/auth-providers";
 import {
   DEFAULT_TIKTOK_PRIVACY,
   PUBLISH_POLL_INTERVAL_MS,
@@ -42,7 +37,6 @@ import {
   isPublishSettled,
   isPublishable,
   shouldContinuePollingPublishes,
-  xIntentUrl,
   type TikTokPrivacy,
 } from "@/lib/share";
 
@@ -61,66 +55,8 @@ function initialRows(): Record<PublishTarget, RowState> {
   ) as Record<PublishTarget, RowState>;
 }
 
-function shareUrlFor(clip: Clip): string {
-  return typeof window !== "undefined"
-    ? `${window.location.origin}/c/${clip.share_slug}`
-    : `/c/${clip.share_slug}`;
-}
-
-/**
- * Share button for a completed clip. Signed-in users get the publish dialog;
- * signed-out users are prompted to sign in first.
- */
+/** Publish a completed clip to the connected platforms. */
 export function ShareDialog({ clip }: { clip: Clip }) {
-  const { isSignedIn } = useAuthToken();
-  if (!isSignedIn) {
-    return (
-      <SignInDialog
-        triggerLabel="Share to Platforms"
-        description="Sign in to publish this clip to your platforms."
-      />
-    );
-  }
-  return <PublishShareDialog clip={clip} />;
-}
-
-/** Copy-link and X-intent sharing, used with and without publish support. */
-function ShareLinkActions({ clip }: { clip: Clip }) {
-  const [copied, setCopied] = useState(false);
-  const shareUrl = shareUrlFor(clip);
-
-  const copyShareLink = async () => {
-    await navigator.clipboard.writeText(shareUrl);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
-
-  return (
-    <div className="flex flex-wrap gap-2">
-      <Button variant="outline" size="sm" onClick={copyShareLink}>
-        <span aria-live="polite">{copied ? "Copied" : "Copy Link"}</span>
-      </Button>
-      <Button
-        variant="outline"
-        size="sm"
-        nativeButton={false}
-        render={
-          <a
-            href={xIntentUrl(shareUrl, clip.video.title ?? undefined)}
-            target="_blank"
-            rel="noreferrer"
-          />
-        }
-      >
-        Post on X
-      </Button>
-    </div>
-  );
-}
-
-function PublishShareDialog({ clip }: { clip: Clip }) {
-  const { getToken } = useAuthToken();
-
   const [open, setOpen] = useState(false);
   const [connections, setConnections] = useState<Connection[] | null>(null);
   const [connectionsError, setConnectionsError] = useState(false);
@@ -135,16 +71,16 @@ function PublishShareDialog({ clip }: { clip: Clip }) {
   const loadConnections = useCallback(async () => {
     setConnectionsError(false);
     try {
-      setConnections(await listConnections(await getToken()));
+      setConnections(await listConnections());
     } catch {
       setConnections(null);
       setConnectionsError(true);
     }
-  }, [getToken]);
+  }, []);
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
-    // Refresh on every open: the user may have just linked an account.
+    // Refresh on every open: an account may have just been connected.
     if (next) void loadConnections();
   };
 
@@ -166,7 +102,7 @@ function PublishShareDialog({ clip }: { clip: Clip }) {
         return;
       }
       try {
-        const all = await listClipPublishes(clip.id, await getToken());
+        const all = await listClipPublishes(clip.id);
         const mine = all.filter((j) => ids.has(j.id));
         // The list may lag right after the POST; keep the last known jobs.
         if (mine.length > 0) {
@@ -182,7 +118,7 @@ function PublishShareDialog({ clip }: { clip: Clip }) {
     }, PUBLISH_POLL_INTERVAL_MS);
 
     return () => clearInterval(interval);
-  }, [submitted, clip.id, getToken]);
+  }, [submitted, clip.id]);
 
   const setRow = (target: PublishTarget, patch: Partial<RowState>) => {
     setRows((prev) => ({ ...prev, [target]: { ...prev[target], ...patch } }));
@@ -198,7 +134,7 @@ function PublishShareDialog({ clip }: { clip: Clip }) {
       const payload = buildPublishPayload(
         PUBLISH_TARGETS.map((target) => ({ target, ...rows[target] })),
       );
-      const created = await publishClip(clip.id, payload, await getToken());
+      const created = await publishClip(clip.id, payload);
       setSubmitted(created);
       setJobs(created);
     } catch (e) {
@@ -208,36 +144,26 @@ function PublishShareDialog({ clip }: { clip: Clip }) {
     }
   };
 
-  const disconnectIg = async () => {
-    try {
-      await disconnectInstagram(await getToken());
-      await loadConnections();
-    } catch {
-      setConnectionsError(true);
-    }
-  };
-
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger render={<Button variant="outline" />}>
-        Share to Platforms
+        Publish to Platforms
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Share Clip</DialogTitle>
+          <DialogTitle>Publish Clip</DialogTitle>
           <DialogDescription>
-            Publish this clip to your connected accounts, or share it with a
-            link.
+            Publish this clip to your connected accounts.
           </DialogDescription>
         </DialogHeader>
 
         {connections === null && !connectionsError && (
-          <p className="text-sm text-muted-foreground">Loading your accounts…</p>
+          <p className="text-sm text-muted-foreground">Loading accounts…</p>
         )}
         {connectionsError && (
           <div className="flex items-center gap-2">
             <p className="text-sm text-destructive">
-              Could not load your connected accounts.
+              Could not load connected accounts.
             </p>
             <Button variant="ghost" size="xs" onClick={loadConnections}>
               Retry
@@ -254,7 +180,6 @@ function PublishShareDialog({ clip }: { clip: Clip }) {
                 connection={connectionFor(connections, target)}
                 row={rows[target]}
                 onRowChange={(patch) => setRow(target, patch)}
-                onDisconnectInstagram={disconnectIg}
               />
             ))}
           </div>
@@ -322,12 +247,6 @@ function PublishShareDialog({ clip }: { clip: Clip }) {
           </div>
         )}
 
-        <div className="flex flex-col gap-2 border-t pt-4">
-          <p className="text-sm text-muted-foreground">
-            Or share without connecting anything:
-          </p>
-          <ShareLinkActions clip={clip} />
-        </div>
       </DialogContent>
     </Dialog>
   );
@@ -338,38 +257,26 @@ function PlatformRow({
   connection,
   row,
   onRowChange,
-  onDisconnectInstagram,
 }: {
   target: PublishTarget;
   connection: Connection;
   row: RowState;
   onRowChange: (patch: Partial<RowState>) => void;
-  onDisconnectInstagram: () => void;
 }) {
   const publishable = isPublishable(connection);
-  const isInstagram = target === "instagram";
-  const provider = providerForTarget(target);
-  // Instagram connects through the API's OAuth redirect; the other targets
-  // link their provider via Better Auth with the publish scopes.
-  const connectAction = isInstagram ? (
+  const connectAction = connection.configured ? (
     <Button
       variant="outline"
       size="sm"
       nativeButton={false}
-      render={<a href={instagramConnectUrl()} />}
+      render={<a href={connectUrl(target)} />}
     >
       {connection.connected ? "Reconnect to Allow Posting" : "Connect"}
     </Button>
   ) : (
-    provider && (
-      <Button
-        variant="outline"
-        size="sm"
-        onClick={() => void linkProvider(provider)}
-      >
-        {connection.connected ? "Reconnect to Allow Posting" : "Connect"}
-      </Button>
-    )
+    <Button variant="outline" size="sm" nativeButton={false} render={<Link href="/accounts" />}>
+      Set Up
+    </Button>
   );
 
   return (
@@ -395,11 +302,6 @@ function PlatformRow({
         )}
         <div className="ml-auto flex items-center gap-1.5">
           {!publishable && connectAction}
-          {isInstagram && connection.connected && (
-            <Button variant="ghost" size="xs" onClick={onDisconnectInstagram}>
-              Disconnect
-            </Button>
-          )}
         </div>
       </div>
 

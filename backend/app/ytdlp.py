@@ -40,6 +40,14 @@ _VIDEO_URL_PATTERNS: list[tuple[Platform, re.Pattern[str]]] = [
         ),
     ),
     (
+        # Livestream permalink; past streams (VODs) are the common clip source.
+        # A stream that is still live is rejected after resolve (is_live).
+        Platform.youtube,
+        re.compile(
+            r"^https?://(?:www\.|m\.)?youtube\.com/live/([A-Za-z0-9_-]{5,32})(?:[/?#]|$)", re.I
+        ),
+    ),
+    (
         Platform.twitch,
         re.compile(r"^https?://(?:www\.|m\.)?twitch\.tv/videos/(\d+)(?:[/?#]|$)", re.I),
     ),

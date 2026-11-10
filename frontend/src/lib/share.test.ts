@@ -12,12 +12,11 @@ import {
   isPublishable,
   publishableTargets,
   shouldContinuePollingPublishes,
-  xIntentUrl,
   type TargetSelection,
 } from "@/lib/share";
 
 function conn(overrides: Partial<Connection> & Pick<Connection, "target">): Connection {
-  return { connected: true, can_publish: true, username: "user", ...overrides };
+  return { configured: true, redirect_uri: "", connected: true, can_publish: true, username: "user", ...overrides };
 }
 
 function job(status: PublishStatus, id = "j1"): PublishJob {
@@ -72,6 +71,8 @@ describe("connectionFor", () => {
   it("falls back to a disconnected row for unknown targets", () => {
     expect(connectionFor([], "instagram")).toEqual({
       target: "instagram",
+      configured: false,
+      redirect_uri: "",
       connected: false,
       can_publish: false,
       username: null,
@@ -135,20 +136,6 @@ describe("buildPublishPayload", () => {
       { target: "tiktok", caption: "clip", privacy: "SELF_ONLY" },
       { target: "youtube", title: "clip" },
     ]);
-  });
-});
-
-describe("xIntentUrl", () => {
-  it("encodes the share url", () => {
-    const url = new URL(xIntentUrl("https://vidclipper.app/c/abc?x=1"));
-    expect(url.origin + url.pathname).toBe("https://x.com/intent/tweet");
-    expect(url.searchParams.get("url")).toBe("https://vidclipper.app/c/abc?x=1");
-    expect(url.searchParams.has("text")).toBe(false);
-  });
-
-  it("includes trimmed text when provided", () => {
-    const url = new URL(xIntentUrl("https://vidclipper.app/c/abc", "  Watch this! "));
-    expect(url.searchParams.get("text")).toBe("Watch this!");
   });
 });
 

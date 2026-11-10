@@ -3,7 +3,7 @@
 Every platform module implements `publish(req: PublishRequest) -> PublishResult`
 and raises PublishError on failure, marking whether a retry could succeed. The
 dispatcher (worker/main.py) resolves tokens/media, calls the right publisher,
-and applies the same retry/DLQ semantics used for clip extraction.
+and applies the same retry semantics used for clip extraction.
 """
 
 from dataclasses import dataclass
@@ -33,7 +33,7 @@ class PublishResult:
 class PublishError(RuntimeError):
     """A publish failure.
 
-    retryable: transient (network, 5xx, rate limit) -> let SQS redeliver.
+    retryable: transient (network, 5xx, rate limit) -> the worker retries later.
     Non-retryable (missing scope, invalid media, account ineligible) fails the
     job immediately. user_message is safe to show end users; the exception
     string is for logs only.

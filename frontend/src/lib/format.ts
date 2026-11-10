@@ -12,7 +12,6 @@ export const STATUS_LABELS: Record<ClipStatus, string> = {
 export const PHASE_LABELS: Record<ClipPhase, string> = {
   downloading: "Downloading…",
   rendering: "Rendering…",
-  uploading: "Uploading…",
 };
 
 /**

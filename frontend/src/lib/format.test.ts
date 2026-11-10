@@ -54,7 +54,6 @@ describe("phaseLabel", () => {
   it.each([
     ["downloading", "Downloading…"],
     ["rendering", "Rendering…"],
-    ["uploading", "Uploading…"],
     // Absent or unexpected phases render nothing, never the raw value.
     [null, null],
     [undefined, null],
@@ -68,7 +67,6 @@ describe("phaseLabel", () => {
     expect(Object.keys(PHASE_LABELS).sort()).toEqual([
       "downloading",
       "rendering",
-      "uploading",
     ]);
   });
 });

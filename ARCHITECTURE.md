@@ -1,89 +1,65 @@
 # VidClipper Architecture
 
-## Frontend
+A local, single-user app. Everything runs on your machine: the backend in
+Docker Compose, the frontend with `npm run dev`.
 
-Next.js
-App Router
-TypeScript
-Tailwind
-shadcn/ui
+```text
+Browser ── Next.js (localhost:3000)
+   │
+   └──── FastAPI (localhost:8000) ── PostgreSQL ── Worker ── yt-dlp / FFmpeg
+              │                         ▲            │
+              └── /media ── media folder ┴────────────┘
+```
 
-Responsibilities:
+## Frontend (`frontend/`)
 
-- URL input
-- video metadata
-- player
-- timeline
-- timestamp selection
-- job creation
-- job status
-- share pages
-- responsive UI
+Next.js (App Router), TypeScript, Tailwind, shadcn/ui.
 
-## Backend
+- URL input, embedded player, timeline and timestamp selection
+- vertical layout and caption options
+- clip status polling, player and download
+- clip pages (`/c/{slug}`), My Clips (ids kept in localStorage)
+- Accounts page for connecting publishing platforms
 
-FastAPI
-SQLAlchemy
-PostgreSQL
-Better Auth (self-hosted in the Next.js app)
-SQS
+## Backend (`backend/app`)
 
-Responsibilities:
+FastAPI, SQLAlchemy, Alembic, PostgreSQL.
 
-- authentication
-- authorization
-- source resolution
-- clip CRUD
-- job creation
-- job state
-- API contracts
+- source resolution (yt-dlp metadata, cached in `videos`)
+- clip and publish job creation: inserting a `queued` row is the enqueue
+- clip reads, including a batch read for My Clips
+- clip files from the media folder at `/media/clips/{id}.mp4|jpg`
+  (range requests, download disposition)
+- OAuth connect flows for publishing (`app/oauth.py`); tokens in
+  `platform_connections`, one row per platform
 
-## Worker
+## Worker (`backend/worker`)
 
-Python
-yt-dlp
-FFmpeg
-SQS
+Python, yt-dlp, FFmpeg, faster-whisper.
 
-Responsibilities:
+- claims the oldest runnable `queued` job with
+  `SELECT ... FOR UPDATE SKIP LOCKED`
+- retrieves only the needed media segments, processes, validates
+- saves the clip and thumbnail atomically into the media folder
+- publishes clips to connected platforms
+- retries transient failures with backoff (3 attempts); a heartbeat keeps
+  running jobs fresh, and a sweep requeues jobs whose worker died
+- optional retention sweep deletes clip files after N days
 
-- consume jobs
-- resolve source
-- retrieve required media segments
-- process media
-- validate output
-- upload to S3
-- update job state
+## Runtime (`docker-compose.yml`)
 
-## Infrastructure
-
-AWS:
-
-- VPC
-- ECS Fargate
-- ALB
-- RDS PostgreSQL
-- SQS
-- SQS DLQ
-- S3
-- CloudFront
-- ECR
-- GitHub OIDC
+- `postgres`: application state and the job queue
+- `pot-provider`: YouTube proof-of-origin token server for yt-dlp
+- `api` and `worker`: one image, sharing the `media` volume
 
 ## Critical properties
 
-Jobs must be idempotent.
-
-Workers must tolerate SQS redelivery.
+Jobs must be idempotent and safe to run again after a crash.
 
 URLs are untrusted input.
 
-FFmpeg must never receive unsanitized shell commands.
+FFmpeg and yt-dlp receive argv lists, never shell strings.
 
 Temporary media must be cleaned.
 
-S3 objects should remain private.
-
-Signed URLs should be used where appropriate.
-
-API and workers must scale independently.
+Media keys resolve only inside the media folder.

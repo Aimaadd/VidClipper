@@ -14,11 +14,8 @@ node_modules/
 .next/
 out/
 
-# Terraform
-.terraform/
-*.tfstate
-*.tfstate.*
-*.tfvars
+# Local clip files when running the backend outside Docker (MEDIA_DIR)
+backend/data/
 
 # Misc
 .DS_Store

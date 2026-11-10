@@ -7,39 +7,39 @@ import { useEffect, useState } from "react";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { listMyClips, type Clip } from "@/lib/api";
-import { useAuthToken } from "@/lib/auth-context";
+import { getClips, type Clip } from "@/lib/api";
 import { STATUS_LABELS, formatTime } from "@/lib/format";
+import { getHistoryIds } from "@/lib/history";
 
 export default function HistoryPage() {
-  const { isSignedIn, getToken } = useAuthToken();
   const [clips, setClips] = useState<Clip[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!isSignedIn) return;
-    (async () => {
-      try {
-        const token = await getToken();
-        if (!token) throw new Error("Not signed in");
-        setClips(await listMyClips(token));
-      } catch (e) {
-        setError(e instanceof Error ? e.message : "Failed to load clips");
-      }
-    })();
-  }, [isSignedIn, getToken]);
+    let active = true;
+    getClips(getHistoryIds())
+      .then((found) => {
+        if (active) setClips(found);
+      })
+      .catch((e: unknown) => {
+        if (active) setError(e instanceof Error ? e.message : "Failed to load clips");
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   return (
     <main className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-12">
-      <h1 className="text-2xl font-bold tracking-tight">My Clips</h1>
-
-      {!isSignedIn && (
-        <p className="text-muted-foreground">
-          Sign in to see your clip history.
+      <div className="flex flex-col gap-1.5">
+        <h1 className="text-2xl font-bold tracking-tight">My Clips</h1>
+        <p className="text-sm text-muted-foreground">
+          Clips created in this browser.
         </p>
-      )}
+      </div>
+
       {error && <Alert variant="error">{error}</Alert>}
-      {isSignedIn && !clips && !error && (
+      {!clips && !error && (
         // Loading skeletons matching the clip row layout.
         <div className="divide-y rounded-lg border" aria-hidden="true">
           {[0, 1, 2].map((i) => (
@@ -54,7 +54,7 @@ export default function HistoryPage() {
           ))}
         </div>
       )}
-      {isSignedIn && clips && clips.length === 0 && (
+      {clips && clips.length === 0 && (
         <p className="text-muted-foreground">
           No clips yet —{" "}
           <Link href="/" className="underline">

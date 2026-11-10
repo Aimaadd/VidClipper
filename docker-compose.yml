@@ -15,83 +15,47 @@ services:
       timeout: 3s
       retries: 10
 
-  localstack:
-    # Pinned to the community release; newer "latest" images require a license token.
-    image: localstack/localstack:4
-    environment:
-      SERVICES: s3,sqs
-    ports:
-      - "4566:4566"
-    volumes:
-      - ./infra/localstack-init.sh:/etc/localstack/init/ready.d/init.sh:ro
-    healthcheck:
-      test: ["CMD-SHELL", "awslocal sqs get-queue-url --queue-name vidclipper-jobs"]
-      interval: 5s
-      timeout: 5s
-      retries: 20
-
   pot-provider:
-    # bgutil PO token companion server (P0-6): the bgutil-ytdlp-pot-provider
-    # yt-dlp plugin in api/worker fetches YouTube proof-of-origin tokens from
-    # it. Tag pinned in step with the pip plugin in backend/requirements.txt.
-    # Only reachable on the compose network (port 4416); nothing published.
+    # bgutil PO token companion server: the bgutil-ytdlp-pot-provider yt-dlp
+    # plugin in api/worker fetches YouTube proof-of-origin tokens from it,
+    # which keeps YouTube's "confirm you're not a bot" checks at bay. Tag
+    # pinned in step with the pip plugin in backend/requirements.txt.
     image: brainicism/bgutil-ytdlp-pot-provider:1.3.2
     init: true
     restart: unless-stopped
 
   api:
     build: ./backend
-    # host-gateway makes host.docker.internal resolve on Linux too (CI); it is
-    # built in on Docker Desktop. Needed to reach the host-run Next dev server
-    # for Better Auth JWKS fetches.
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     depends_on:
       postgres:
         condition: service_healthy
-      localstack:
-        condition: service_healthy
     environment: &backend_env
       DATABASE_URL: postgresql+psycopg://vidclipper:vidclipper@postgres:5432/vidclipper
-      AWS_ENDPOINT_URL: http://localstack:4566
-      AWS_ACCESS_KEY_ID: test
-      AWS_SECRET_ACCESS_KEY: test
-      AWS_REGION: us-east-1
-      S3_BUCKET: vidclipper-clips
-      SQS_QUEUE_URL: http://localstack:4566/000000000000/vidclipper-jobs
-      # Browser-reachable base URL for clips (CloudFront in prod, LocalStack here)
-      CLIP_CDN_BASE_URL: http://localhost:4566/vidclipper-clips
       CORS_ORIGINS: http://localhost:3000
-      # YouTube PO token companion (P0-6); service name resolves on the
-      # compose network. Unset this to exercise the bare-command path.
       POT_PROVIDER_URL: http://pot-provider:4416
-      # Better Auth runs in the frontend (localhost:3000 in dev); the api
-      # verifies its session JWTs against {BETTER_AUTH_URL}/api/auth/jwks.
-      # Empty = auth disabled (anonymous), which keeps plain local dev working.
-      BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://localhost:3000}
-      # From inside the container, "localhost:3000" is the container itself —
-      # the JWKS must be fetched via the host gateway while the issuer check
-      # still uses BETTER_AUTH_URL (the token's iss claim).
-      BETTER_AUTH_JWKS_URL: ${BETTER_AUTH_JWKS_URL:-http://host.docker.internal:3000/api/auth/jwks}
-      # Social-provider OAuth client credentials, read from the host env. The
-      # worker uses them to refresh linked-provider tokens when publishing;
-      # the api reads connection scopes. Empty = those targets can't publish.
+      # OAuth apps for the platforms you connect on /accounts, read from .env
+      # (empty = that platform shows its setup steps). Register
+      # {API_PUBLIC_URL}/api/connect/{youtube|tiktok|x|instagram}/callback
+      # as the redirect URI in each app. The worker refreshes tokens with them.
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       TIKTOK_CLIENT_KEY: ${TIKTOK_CLIENT_KEY:-}
       TIKTOK_CLIENT_SECRET: ${TIKTOK_CLIENT_SECRET:-}
       X_CLIENT_ID: ${X_CLIENT_ID:-}
       X_CLIENT_SECRET: ${X_CLIENT_SECRET:-}
-      # Instagram Business Login connect flow (only the api uses these; they
-      # are inert in the worker). Empty = Instagram connect disabled.
       INSTAGRAM_APP_ID: ${INSTAGRAM_APP_ID:-}
       INSTAGRAM_APP_SECRET: ${INSTAGRAM_APP_SECRET:-}
-      INSTAGRAM_REDIRECT_URI: ${INSTAGRAM_REDIRECT_URI:-http://localhost:8000/api/connect/instagram/callback}
-      # Where the api sends the browser after the connect flow completes.
+      # Where the API is reachable; clip URLs and OAuth callbacks use it.
+      # Set it to an HTTPS tunnel address for Instagram/TikTok.
+      API_PUBLIC_URL: ${API_PUBLIC_URL:-http://localhost:8000}
       FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost:3000}
-      # E2E seam (CI): FAKE_MEDIA=1 makes resolve deterministic and swaps
-      # extraction for a local ffmpeg testsrc render — no network. Default off.
+      # Delete clip files after this many days (0 = keep forever).
+      CLIP_RETENTION_DAYS: ${CLIP_RETENTION_DAYS:-0}
+      # E2E seam: FAKE_MEDIA=1 makes resolve deterministic and swaps
+      # extraction for a local ffmpeg testsrc render (no network).
       FAKE_MEDIA: ${FAKE_MEDIA:-0}
+    volumes:
+      - media:/data/media
     ports:
       - "8000:8000"
     command: >
@@ -103,11 +67,13 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      localstack:
-        condition: service_healthy
     environment: *backend_env
+    volumes:
+      - media:/data/media
     command: python -m worker.main
     restart: unless-stopped
 
 volumes:
   pgdata:
+  # Finished clips and thumbnails (clips/{id}.mp4|jpg), shared by api and worker.
+  media:

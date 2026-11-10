@@ -55,6 +55,8 @@ export function connectionFor(
   return (
     connections.find((c) => c.target === target) ?? {
       target,
+      configured: false,
+      redirect_uri: "",
       connected: false,
       can_publish: false,
       username: null,
@@ -105,15 +107,6 @@ export function buildPublishPayload(
       if (s.target === "tiktok") entry.privacy = s.privacy;
       return entry;
     });
-}
-
-/** X web intent — the zero-connection sharing fallback. */
-export function xIntentUrl(shareUrl: string, text?: string): string {
-  const url = new URL("https://x.com/intent/tweet");
-  url.searchParams.set("url", shareUrl);
-  const trimmed = text?.trim();
-  if (trimmed) url.searchParams.set("text", trimmed);
-  return url.toString();
 }
 
 export const PUBLISH_POLL_INTERVAL_MS = 2_000;

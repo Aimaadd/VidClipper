@@ -2,10 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   API_URL,
+  connectUrl,
   createClip,
-  disconnectInstagram,
+  disconnect,
   frameUrl,
-  instagramConnectUrl,
   publishClip,
 } from "@/lib/api";
 import type { RenderSpec } from "@/lib/render-spec";
@@ -33,11 +33,11 @@ describe("request headers", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const { getClip } = await import("@/lib/api");
-    await getClip("clip-1", "tok");
+    await getClip("clip-1");
 
     const [, init] = fetchMock.mock.calls[0];
     expect(init.headers["Content-Type"]).toBeUndefined();
-    expect(init.headers.Authorization).toBe("Bearer tok");
+    expect(init.headers.Authorization).toBeUndefined();
   });
 
   it("sends Content-Type: application/json when a body is present", async () => {
@@ -116,7 +116,7 @@ describe("createClip render_spec wiring", () => {
 
   it("omits render_spec entirely on the original 16:9 path", async () => {
     const fetchMock = stubFetch();
-    await createClip("vid-1", 0, 10, "tok");
+    await createClip("vid-1", 0, 10);
     const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
     expect(body).toEqual({
       video_id: "vid-1",
@@ -128,7 +128,7 @@ describe("createClip render_spec wiring", () => {
 
   it("treats an explicit null spec as the original path", async () => {
     const fetchMock = stubFetch();
-    await createClip("vid-1", 0, 10, "tok", null);
+    await createClip("vid-1", 0, 10, null);
     const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
     expect("render_spec" in body).toBe(false);
   });
@@ -143,7 +143,7 @@ describe("createClip render_spec wiring", () => {
       },
       captions: { enabled: true, preset: "bold_center" },
     };
-    await createClip("vid-1", 5, 20, "tok", spec);
+    await createClip("vid-1", 5, 20, spec);
     const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
     expect(body.render_spec).toEqual(spec);
   });
@@ -154,36 +154,63 @@ describe("publish endpoints", () => {
     vi.unstubAllGlobals();
   });
 
-  it("instagramConnectUrl points at the API redirect endpoint", () => {
-    expect(instagramConnectUrl()).toBe(`${API_URL}/api/connect/instagram`);
+  it("connectUrl points at the API's OAuth redirect for the target", () => {
+    expect(connectUrl("instagram")).toBe(`${API_URL}/api/connect/instagram`);
+    expect(connectUrl("x")).toBe(`${API_URL}/api/connect/x`);
   });
 
-  it("publishClip wraps targets in the request body with the bearer token", async () => {
+  it("publishClip wraps targets in the request body", async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValue(new Response(JSON.stringify([]), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
 
-    await publishClip("clip-1", [{ target: "x", caption: "hi" }], "tok");
+    await publishClip("clip-1", [{ target: "x", caption: "hi" }]);
 
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe(`${API_URL}/api/clips/clip-1/publish`);
     expect(init.method).toBe("POST");
-    expect(init.headers.Authorization).toBe("Bearer tok");
     expect(JSON.parse(init.body as string)).toEqual({
       targets: [{ target: "x", caption: "hi" }],
     });
   });
 
-  it("disconnectInstagram tolerates a 204 with no body", async () => {
+  it("disconnect tolerates a 204 with no body", async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValue(new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetchMock);
 
-    await expect(disconnectInstagram("tok")).resolves.toBeUndefined();
+    await expect(disconnect("instagram")).resolves.toBeUndefined();
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe(`${API_URL}/api/connections/instagram`);
     expect(init.method).toBe("DELETE");
+  });
+});
+
+describe("getClips", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("batch-reads ids in one request", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(new Response(JSON.stringify([]), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { getClips } = await import("@/lib/api");
+    await getClips(["a", "b"]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe(`${API_URL}/api/clips?ids=a,b`);
+  });
+
+  it("skips the request when there is no history", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { getClips } = await import("@/lib/api");
+    expect(await getClips([])).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

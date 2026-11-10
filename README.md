@@ -1,74 +1,89 @@
 # VidClipper
 
-Clip any moment from YouTube, Twitch or Kick — paste a link, pick your in/out
-points, get a shareable MP4 in seconds. The whole video is never downloaded:
-workers fetch only the HLS/DASH segments covering the requested range
-(`yt-dlp --download-sections` + `ffmpeg`).
+Clip any moment from YouTube, Twitch or Kick on your own machine: paste a
+link, pick your in/out points, get an MP4 in seconds. The whole video is
+never downloaded: the worker fetches only the HLS/DASH segments covering
+the requested range (`yt-dlp --download-sections` + `ffmpeg`).
 
-## Architecture
+Also included: vertical 9:16 layouts with burned-in auto-captions, and
+publishing to YouTube Shorts, TikTok, X and Instagram Reels.
 
-- `frontend/` — Next.js (App Router, Tailwind, shadcn/ui). Embeds the
-  platform's own player for scrubbing, dual-thumb timeline slider for
-  in/out points, share pages at `/c/{slug}` with OG tags.
-- `backend/` — FastAPI API + SQS worker sharing one package and one image.
-  - `app/` — resolve endpoint (yt-dlp metadata), clip job CRUD, Better Auth
-    session-JWT verification, SQLAlchemy models + Alembic migrations.
-  - `worker/` — SQS long-polling consumer running yt-dlp + ffmpeg, uploads
-    finished clips to S3.
-- `infra/terraform/` — AWS: VPC, ECS Fargate (api / worker / frontend),
-  ALB, RDS Postgres (multi-AZ), SQS + DLQ, S3 + CloudFront, worker
-  autoscaling on queue depth.
-- `.github/workflows/` — CI (lint, build, import checks) and deploy
-  (ECR push + ECS rollout via GitHub OIDC).
+VidClipper is a local, single-user app: no accounts, no hosting.
 
-## Local development
+## Run it
 
-Requirements: Docker, Node 20+, Python 3.12.
+Requirements: Docker, Node 20+.
 
 ```bash
-# API (localhost:8000), worker, Postgres and LocalStack (S3 + SQS):
-docker compose up --build
+# Backend: API (localhost:8000), worker, Postgres, YouTube token helper
+docker compose up -d --build
 
-# Frontend (localhost:3000):
+# Frontend (localhost:3000)
 cd frontend
 cp .env.local.example .env.local
 npm install
 npm run dev
 ```
 
-Paste a YouTube or Twitch VOD URL on the home page and create a clip.
-Clips are served from LocalStack at `http://localhost:4566`.
+Open http://localhost:3000, paste a video link and create a clip. Clips are
+stored in the `media` Docker volume and listed under My Clips.
 
-Auth is optional locally: set the Better Auth keys in `frontend/.env.local` and
-`BETTER_AUTH_URL` on the API to enable sign-in and clip history.
+Settings go in `.env` at the project root (read by docker compose):
 
-### Backend without Docker
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `CLIP_RETENTION_DAYS` | `0` | Delete clip files after N days; `0` keeps them forever |
+| `API_PUBLIC_URL` | `http://localhost:8000` | Where the API is reachable; set to an HTTPS tunnel for Instagram/TikTok |
+| `GOOGLE_CLIENT_ID` / `_SECRET`, `TIKTOK_CLIENT_KEY` / `_SECRET`, `X_CLIENT_ID` / `_SECRET`, `INSTAGRAM_APP_ID` / `_SECRET` | empty | OAuth apps for publishing |
+
+To publish, open **Accounts** and click **Connect**; the page walks you
+through creating each platform's OAuth app. Details:
+[docs/PUBLISHING-SETUP.md](docs/PUBLISHING-SETUP.md).
+
+## Layout
+
+- `frontend/`: Next.js (App Router, Tailwind, shadcn/ui). Embedded player,
+  timeline, vertical layout editor, clip pages, My Clips, Accounts.
+- `backend/`: one Python package and Docker image for both processes.
+  - `app/`: FastAPI. Video resolve, clip and publish jobs, clip files at
+    `/media`, OAuth connect flows. SQLAlchemy models + Alembic migrations.
+  - `worker/`: polls the job tables, runs yt-dlp + ffmpeg, saves clips to
+    the media folder, publishes to platforms.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for how the pieces fit together.
+
+## Development
 
 ```bash
+# Backend tests (in-memory SQLite)
 cd backend
-uv venv --python 3.12 .venv && uv pip install -r requirements.txt
-.venv/bin/alembic upgrade head
-.venv/bin/uvicorn app.main:app --reload   # API
-.venv/bin/python -m worker.main           # worker
+uv venv --python 3.12 .venv && uv pip install -r requirements-dev.txt
+.venv/bin/pytest -q
+
+# Postgres integration tests (queue locking, a full worker pass); needs the
+# compose Postgres and ffmpeg on PATH
+DATABASE_URL=postgresql+psycopg://vidclipper:vidclipper@localhost:5432/vidclipper \
+  .venv/bin/alembic upgrade head
+CI_INTEGRATION=1 FAKE_MEDIA=1 \
+  DATABASE_URL=postgresql+psycopg://vidclipper:vidclipper@localhost:5432/vidclipper \
+  .venv/bin/pytest tests/test_ci_integration.py -q
+
+# Frontend
+cd frontend
+npm run lint && npm test && npm run build
+
+# End-to-end (needs the stack running with FAKE_MEDIA=1, which swaps real
+# downloads for a generated test clip)
+FAKE_MEDIA=1 docker compose up -d --build
+npm run e2e
 ```
 
-## Deploying to AWS
-
-1. `cd infra/terraform && terraform init && terraform apply`
-2. Create a GitHub OIDC deploy role (ECR push + `ecs:UpdateService`) and set
-   the `AWS_DEPLOY_ROLE_ARN` repository variable (plus `NEXT_PUBLIC_API_URL`
-   and `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`).
-3. Push to `main` — the deploy workflow builds both images and rolls the
-   ECS services.
-
-Configuration knobs live in `infra/terraform/variables.tf` (worker fleet
-size, clip retention days, DB instance class, provider OAuth credentials, CORS origins).
+The nightly **Extractor Canary** GitHub workflow checks that the pinned
+yt-dlp still works against real YouTube, Twitch and Kick videos.
 
 ## Notes
 
-- Clip length is capped at 5 minutes (`MAX_CLIP_SECONDS`); S3 lifecycle
-  rules delete clips after 30 days by default.
-- Kick VODs work for extraction, but Kick has no embeddable player, so the
-  UI falls back to manual timestamp entry.
-- Downloading platform content may be restricted by each platform's terms
-  of service; review before launching publicly.
+- Clips are limited to 5 minutes, and sources to 6 hours.
+- To run the backend without Docker, set `MEDIA_DIR` (defaults to
+  `backend/data/media`) and run `uvicorn app.main:app` and
+  `python -m worker.main` from `backend/`.

@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 /**
- * Fake-media happy path: sign up, resolve a YouTube URL (the backend runs
+ * Fake-media happy path (no account needed): resolve a YouTube URL (the backend runs
  * with FAKE_MEDIA=1 so extraction is deterministic and offline), create a
  * short clip, wait for it to be Ready, then open the public share page.
  *
@@ -31,20 +31,8 @@ test.beforeEach(() => {
   );
 });
 
-test("sign up, create a clip and view its share page", async ({ page }) => {
-  const email = `e2e-${Date.now()}-${Math.floor(Math.random() * 1e6)}@example.com`;
-
+test("create a clip, find it in My Clips and open its clip page", async ({ page }) => {
   await page.goto("/");
-
-  // Sign up through the header dialog with a unique email.
-  await page.getByRole("button", { name: "Sign In" }).click();
-  await page.getByRole("button", { name: "Create an account" }).click();
-  await page.getByLabel("Name").fill("E2E Tester");
-  await page.getByLabel("Email").fill(email);
-  await page.getByLabel("Password").fill("e2e-password-123");
-  await page.getByRole("button", { name: "Create Account" }).click();
-  // Signed-in header state confirms the session is live.
-  await expect(page.getByRole("button", { name: "Sign Out" })).toBeVisible();
 
   // Resolve a video; FAKE_MEDIA makes any valid watch URL deterministic.
   await page
@@ -70,20 +58,26 @@ test("sign up, create a clip and view its share page", async ({ page }) => {
     timeout: 120_000,
   });
 
-  // Ready state: player, download and share-link actions.
+  // Ready state: player and download served from local storage.
   await expect(page.locator("video")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Download MP4" })).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "Copy Share Link" }),
-  ).toBeVisible();
+  const download = page.getByRole("button", { name: "Download MP4" });
+  await expect(download).toHaveAttribute("href", /\/media\/clips\/.+\.mp4\?download=1$/);
 
-  // Follow the share slug and assert the public page renders the player.
-  const shareHref = await page
-    .getByRole("button", { name: "Open Share Page" })
+  const clipHref = await page
+    .getByRole("button", { name: "Open Clip Page" })
     .getAttribute("href");
-  expect(shareHref).toMatch(/^\/c\//);
+  expect(clipHref).toMatch(/^\/c\//);
 
-  await page.goto(shareHref!);
+  // The clip is remembered in this browser's history.
+  await page.goto("/history");
+  await expect(
+    page.getByRole("button", { name: "Open", exact: true }).first(),
+  ).toHaveAttribute("href", clipHref!);
+
+  await page.goto(clipHref!);
   await expect(page.locator("video")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole("button", { name: "Download MP4" })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Publish to Platforms" }),
+  ).toBeVisible();
 });

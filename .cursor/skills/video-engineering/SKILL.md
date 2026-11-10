@@ -34,7 +34,7 @@ User
   ↓
 FastAPI
   ↓
-SQS
+PostgreSQL job queue
   ↓
 Worker
   ↓
@@ -50,9 +50,9 @@ FFmpeg
   ↓
 Media validation
   ↓
-S3
+Local media folder
   ↓
-CloudFront
+API /media (range requests)
   ↓
 User
 ```
@@ -470,7 +470,7 @@ Also consider worker-level cleanup for orphaned files after crashes.
 
 # 16. Media validation
 
-Never upload FFmpeg output directly to S3 without validation.
+Never save FFmpeg output to the media folder without validation.
 
 Validate:
 
@@ -492,27 +492,25 @@ The validation layer should reject broken outputs.
 
 ---
 
-# 17. S3 upload
+# 17. Saving the clip
 
-Only upload validated output.
+Only save validated output.
 
-Use a deterministic object key such as:
+Files live in the media folder under a deterministic key (see
+backend/app/storage.py):
 
 ```text
-clips/{user_id}/{clip_id}/output.mp4
+clips/{clip_id}.mp4
 ```
 
-Avoid exposing local filesystem paths.
-
-Prefer private S3 objects.
-
-Serve clips through CloudFront using the appropriate access mechanism.
+Save atomically (write beside the destination, then rename) so the API
+never serves a partial file. Never expose absolute filesystem paths.
 
 ---
 
 # 18. Idempotency
 
-SQS can redeliver messages.
+A job can run more than once (retries, a worker killed mid-job and requeued by the sweep).
 
 The video worker must therefore be idempotent.
 
@@ -537,7 +535,6 @@ RESOLVING
 FETCHING
 PROCESSING
 VALIDATING
-UPLOADING
 COMPLETED
 FAILED
 ```
@@ -554,7 +551,7 @@ Distinguish:
 
 * transient network failure
 * temporary provider failure
-* S3 transient failure
+* transient disk failure
 * temporary worker infrastructure failure
 
 ### Non-retryable
@@ -737,9 +734,8 @@ Test at least:
 * network timeout
 * FFmpeg failure
 * corrupted media
-* S3 failure
-* worker crash
-* SQS redelivery
+* disk full / save failure
+* worker crash (stale job requeued by the sweep)
 * duplicate job
 
 ---
@@ -783,15 +779,15 @@ The existing:
 ```text
 FastAPI
 +
-SQS
+PostgreSQL (job rows as the queue)
 +
-ECS
+worker
 +
 yt-dlp
 +
 FFmpeg
 +
-S3
+local media folder
 ```
 
 architecture is sufficient unless measurements prove otherwise.

@@ -39,7 +39,7 @@ const fetchClip = cache(async (slug: string): Promise<ShareFetchResult> => {
   }
 });
 
-/** Expired via the API flag, or completed but the file is gone (S3 lifecycle). */
+/** Expired via the API flag, or completed but the file is gone (retention sweep). */
 function isExpired(clip: Clip): boolean {
   return clip.expired === true || (clip.status === "completed" && !clip.clip_url);
 }
@@ -117,7 +117,7 @@ export default async function SharePage({ params }: PageProps) {
     return (
       <StatusPage
         title="This Clip Has Expired"
-        message="Shared clips are kept for a limited time, but the source video is still out there — clip it again in seconds."
+        message="This clip's file was deleted by the retention setting, but the source video is still out there — clip it again in seconds."
       />
     );
   }
@@ -126,7 +126,7 @@ export default async function SharePage({ params }: PageProps) {
     <main className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-12">
       <div>
         <h1 className="text-2xl font-bold tracking-tight text-balance">
-          {clip.video.title ?? "Shared clip"}
+          {clip.video.title ?? "Clip"}
         </h1>
         <p className="text-sm text-muted-foreground tabular-nums">
           {clip.video.channel && <>{clip.video.channel} · </>}

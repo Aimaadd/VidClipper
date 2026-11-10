@@ -3,9 +3,7 @@ endpoints skip serialization (and the video join) when nothing changed."""
 
 import pytest
 
-from app.auth import get_current_user_optional
-from app.main import app
-from app.models import ClipJob, ClipStatus, User, Video
+from app.models import ClipJob, ClipStatus, Video
 
 
 @pytest.fixture()
@@ -22,35 +20,9 @@ def video(db_session):
     return video
 
 
-@pytest.fixture()
-def owner(db_session):
-    user = User(auth_user_id="user_etag_owner", email="owner@example.com")
-    db_session.add(user)
-    db_session.commit()
-    return user
-
-
-@pytest.fixture()
-def stranger(db_session):
-    user = User(auth_user_id="user_etag_stranger", email="stranger@example.com")
-    db_session.add(user)
-    db_session.commit()
-    return user
-
-
-@pytest.fixture()
-def as_user():
-    def activate(user: User | None):
-        app.dependency_overrides[get_current_user_optional] = lambda: user
-
-    yield activate
-    app.dependency_overrides.pop(get_current_user_optional, None)
-
-
-def make_clip(db_session, video, *, user=None, status=ClipStatus.queued):
+def make_clip(db_session, video, *, status=ClipStatus.queued):
     clip = ClipJob(
         video_id=video.id,
-        user_id=user.id if user else None,
         start_seconds=0,
         end_seconds=5,
         status=status,
@@ -106,20 +78,8 @@ class TestGetClipEtag:
         )
         assert resp.status_code == 200
 
-    def test_authz_runs_before_the_304_shortcut(
-        self, client, db_session, video, owner, stranger, as_user
-    ):
-        clip = make_clip(db_session, video, user=owner)
-        as_user(owner)
-        etag = client.get(f"/api/clips/{clip.id}").headers["etag"]
-
-        # A matching ETag must never confirm a foreign clip id via a 304.
-        as_user(stranger)
-        resp = client.get(f"/api/clips/{clip.id}", headers={"If-None-Match": etag})
-        assert resp.status_code == 404
-
-        as_user(None)
-        resp = client.get(f"/api/clips/{clip.id}", headers={"If-None-Match": etag})
+    def test_unknown_id_is_404_even_with_if_none_match(self, client):
+        resp = client.get("/api/clips/nope", headers={"If-None-Match": 'W/"anything"'})
         assert resp.status_code == 404
 
 
@@ -138,13 +98,13 @@ class TestSharedClipEtag:
         assert resp.content == b""
 
     def test_share_state_change_gives_new_etag_and_200(
-        self, client, db_session, video, fake_s3
+        self, client, db_session, video
     ):
         clip = make_clip(db_session, video)
         old_etag = client.get(f"/api/clips/share/{clip.share_slug}").headers["etag"]
 
         clip.status = ClipStatus.completed
-        clip.s3_key = "clips/x.mp4"
+        clip.media_key = "clips/x.mp4"
         db_session.commit()
 
         resp = client.get(

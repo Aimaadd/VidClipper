@@ -8,6 +8,7 @@ the worker package, so the mapping is duplicated here deliberately.
 
 # Matched case-insensitively against yt-dlp stderr, first match wins.
 _YTDLP_ERROR_MARKERS: tuple[tuple[str, str], ...] = (
+    ("live stream recording is not available", "This livestream has no recording to clip yet"),
     ("video unavailable", "Video unavailable"),
     ("has been removed", "Video unavailable"),
     ("has been deleted", "Video unavailable"),
