@@ -9,6 +9,9 @@
  */
 
 export type VerticalLayout = "split" | "pip" | "fill" | "crop";
+/** `original` keeps the source frame; it is only sent to carry a title. */
+export type RenderLayout = VerticalLayout | "original";
+export type TitlePosition = "top" | "center" | "bottom";
 export type CaptionPreset = "bold_center" | "karaoke_bottom" | "minimal_bottom";
 export type RegionKey = "screen" | "camera";
 
@@ -22,14 +25,61 @@ export interface Region {
 
 export type Regions = Partial<Record<RegionKey, Region>>;
 
-/** Payload sent to the API as `render_spec`. Present = vertical re-encode. */
+export interface TitleSpec {
+  text: string;
+  position: TitlePosition;
+}
+
+/** Payload sent to the API as `render_spec`. Present = re-encode. */
 export interface RenderSpec {
-  layout: VerticalLayout;
+  layout: RenderLayout;
   regions: Regions;
   captions: {
     enabled: boolean;
     preset: CaptionPreset;
   };
+  title?: TitleSpec;
+}
+
+/** Mirrors TITLE_MAX_CHARS / TITLE_MAX_LINES in backend/app/rendering.py. */
+export const TITLE_MAX_CHARS = 100;
+export const TITLE_MAX_LINES = 3;
+
+/**
+ * Title sizing as fractions of the output frame, mirrored from
+ * backend/worker/title.py so the preview matches the render.
+ */
+export const TITLE_FONT_SIZE_RATIO = 0.066;
+export const TITLE_VERTICAL_MARGIN_RATIO = 0.07;
+export const TITLE_SIDE_MARGIN_RATIO = 0.06;
+export const TITLE_BOX_PADDING_RATIO = 0.3;
+
+export const TITLE_POSITION_OPTIONS: readonly {
+  value: TitlePosition;
+  label: string;
+}[] = [
+  { value: "top", label: "Top" },
+  { value: "center", label: "Center" },
+  { value: "bottom", label: "Bottom" },
+];
+
+/** The title as the backend will store it: whitespace collapsed, blank lines
+ * dropped. Null when there is nothing to show. */
+export function normalizeTitle(text: string): string | null {
+  const lines = text
+    .split("\n")
+    .map((line) => line.split(/\s+/).filter(Boolean).join(" "))
+    .filter(Boolean);
+  return lines.length > 0 ? lines.join("\n") : null;
+}
+
+export function isTitleValid(text: string): boolean {
+  const normalized = normalizeTitle(text);
+  if (normalized === null) return true; // no title is fine
+  return (
+    normalized.length <= TITLE_MAX_CHARS &&
+    normalized.split("\n").length <= TITLE_MAX_LINES
+  );
 }
 
 /** Mirrors _REQUIRED_REGIONS in backend/app/rendering.py. */
@@ -376,6 +426,8 @@ export interface OutputState {
   regions: Regions;
   captionsEnabled: boolean;
   captionPreset: CaptionPreset;
+  titleText: string;
+  titlePosition: TitlePosition;
 }
 
 export function defaultOutputState(): OutputState {
@@ -385,23 +437,41 @@ export function defaultOutputState(): OutputState {
     regions: defaultRegions("split"),
     captionsEnabled: true,
     captionPreset: "bold_center",
+    titleText: "",
+    titlePosition: "top",
   };
 }
 
 /** Mirrors the backend validator: can this state be submitted? */
 export function isOutputReady(state: OutputState): boolean {
+  if (!isTitleValid(state.titleText)) return false;
   if (state.mode === "original") return true;
   return missingRegions(state.layout, state.regions).length === 0;
 }
 
+function titleFromState(state: OutputState): TitleSpec | undefined {
+  const text = normalizeTitle(state.titleText);
+  return text === null ? undefined : { text, position: state.titlePosition };
+}
+
 /**
- * Build the render_spec payload, or null for the original 16:9 path (or when
- * a required region is missing — gate submission with isOutputReady first).
- * Only the regions the layout requires are sent.
+ * Build the render_spec payload, or null for the untouched original path
+ * (stream copy) or when the state isn't submittable — gate submission with
+ * isOutputReady first. A titled original clip is sent as the `original`
+ * layout. Only the regions the layout requires are sent.
  */
 export function renderSpecFromState(state: OutputState): RenderSpec | null {
-  if (state.mode === "original") return null;
   if (!isOutputReady(state)) return null;
+  const title = titleFromState(state);
+  if (state.mode === "original") {
+    if (!title) return null;
+    return {
+      layout: "original",
+      regions: {},
+      captions: { enabled: false, preset: state.captionPreset },
+      title,
+    };
+  }
 
   const regions: Regions = {};
   for (const key of REQUIRED_REGIONS[state.layout]) {
@@ -414,5 +484,6 @@ export function renderSpecFromState(state: OutputState): RenderSpec | null {
       enabled: state.captionsEnabled,
       preset: state.captionPreset,
     },
+    ...(title ? { title } : {}),
   };
 }

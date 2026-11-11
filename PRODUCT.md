@@ -36,14 +36,25 @@ TikTok/Reels/Shorts:
 Vertical/caption clips are always a re-encode (they cannot stream-copy), so
 they take longer than original-format clips.
 
+## Title overlay
+
+Any clip, original or vertical, can carry a title: up to 3 lines of text
+burned in over the whole clip, at the top, center or bottom, in white on a
+translucent box so it reads on any footage. The editor previews it on the
+clip's first frame. A title on an original-format clip makes it a re-encode
+at the source size.
+
 ## Publishing
 
 Connect your YouTube, TikTok, X and Instagram accounts once on the Accounts
 page; the backend runs each platform's OAuth flow and stores the tokens.
 From a finished clip you can publish directly to YouTube Shorts, TikTok, X
-and Instagram Reels. Publishing runs as jobs on the same worker and queue as
-clip extraction (same retries and crash recovery), and the worker refreshes
-expired tokens. Each platform needs an OAuth app you register yourself; see
+and Instagram Reels, right away or at a scheduled time. Publishing runs as
+jobs on the same worker and queue as clip extraction (same retries and crash
+recovery), and the worker refreshes expired tokens. Scheduled posts are
+listed on the Scheduled page and can be canceled until they start; they go
+out only while VidClipper is running (a post whose time passed while it was
+stopped goes out when it starts again). Each platform needs an OAuth app you register yourself; see
 docs/PUBLISHING-SETUP.md.
 
 My Clips lists the clips created in your browser.

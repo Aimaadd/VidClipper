@@ -1,5 +1,7 @@
 "use client";
 
+import { Radio } from "@base-ui/react/radio";
+import { RadioGroup } from "@base-ui/react/radio-group";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
@@ -16,6 +18,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import {
+  cancelPublish,
   connectUrl,
   listClipPublishes,
   listConnections,
@@ -34,11 +37,19 @@ import {
   TIKTOK_PRIVACY_OPTIONS,
   buildPublishPayload,
   connectionFor,
-  isPublishSettled,
+  defaultScheduleTime,
+  formatScheduleTime,
+  isAwaitingSchedule,
   isPublishable,
+  localInputToIso,
   shouldContinuePollingPublishes,
+  toLocalInputValue,
   type TikTokPrivacy,
 } from "@/lib/share";
+
+const SEGMENT_GROUP = "flex rounded-lg bg-muted p-0.5";
+const SEGMENT_ITEM =
+  "rounded-md px-3 py-1 text-sm font-medium text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:bg-background data-checked:text-foreground data-checked:shadow-sm dark:data-checked:bg-input/60";
 
 interface RowState {
   selected: boolean;
@@ -67,6 +78,15 @@ export function ShareDialog({ clip }: { clip: Clip }) {
   const [submitted, setSubmitted] = useState<PublishJob[] | null>(null);
   const [jobs, setJobs] = useState<PublishJob[] | null>(null);
   const [pollTimedOut, setPollTimedOut] = useState(false);
+  const [when, setWhen] = useState<"now" | "later">("now");
+  const [scheduleValue, setScheduleValue] = useState(() =>
+    toLocalInputValue(defaultScheduleTime()),
+  );
+  // Refreshed from event handlers (never read the clock during render).
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const scheduledIso = when === "later" ? localInputToIso(scheduleValue) : null;
+  const scheduleInvalid =
+    when === "later" && (scheduledIso === null || new Date(scheduledIso).getTime() <= nowMs);
 
   const loadConnections = useCallback(async () => {
     setConnectionsError(false);
@@ -80,6 +100,7 @@ export function ShareDialog({ clip }: { clip: Clip }) {
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
+    setNowMs(Date.now());
     // Refresh on every open: an account may have just been connected.
     if (next) void loadConnections();
   };
@@ -96,9 +117,7 @@ export function ShareDialog({ clip }: { clip: Clip }) {
     const interval = setInterval(async () => {
       if (!shouldContinuePollingPublishes(current, Date.now() - startedAt)) {
         clearInterval(interval);
-        if (!current.every((j) => isPublishSettled(j.status))) {
-          setPollTimedOut(true);
-        }
+        if (shouldContinuePollingPublishes(current, 0)) setPollTimedOut(true);
         return;
       }
       try {
@@ -109,9 +128,7 @@ export function ShareDialog({ clip }: { clip: Clip }) {
           current = mine;
           setJobs(mine);
         }
-        if (current.every((j) => isPublishSettled(j.status))) {
-          clearInterval(interval);
-        }
+        if (!shouldContinuePollingPublishes(current, 0)) clearInterval(interval);
       } catch {
         // transient polling error; keep trying until the cutoff
       }
@@ -134,7 +151,7 @@ export function ShareDialog({ clip }: { clip: Clip }) {
       const payload = buildPublishPayload(
         PUBLISH_TARGETS.map((target) => ({ target, ...rows[target] })),
       );
-      const created = await publishClip(clip.id, payload);
+      const created = await publishClip(clip.id, payload, scheduledIso);
       setSubmitted(created);
       setJobs(created);
     } catch (e) {
@@ -143,6 +160,28 @@ export function ShareDialog({ clip }: { clip: Clip }) {
       setPublishing(false);
     }
   };
+
+  const cancel = async (job: PublishJob) => {
+    try {
+      const updated = await cancelPublish(job.id);
+      setJobs((prev) => prev?.map((j) => (j.id === updated.id ? updated : j)) ?? null);
+    } catch (e) {
+      setPublishError(e instanceof Error ? e.message : "Could not cancel the post");
+    }
+  };
+
+  const platformsLabel = `${selectedCount} ${selectedCount === 1 ? "Platform" : "Platforms"}`;
+  const submitLabel = publishing
+    ? when === "later"
+      ? "Scheduling…"
+      : "Publishing…"
+    : selectedCount === 0
+      ? when === "later"
+        ? "Schedule"
+        : "Publish"
+      : when === "later"
+        ? `Schedule on ${platformsLabel}`
+        : `Publish to ${platformsLabel}`;
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -153,7 +192,7 @@ export function ShareDialog({ clip }: { clip: Clip }) {
         <DialogHeader>
           <DialogTitle>Publish Clip</DialogTitle>
           <DialogDescription>
-            Publish this clip to your connected accounts.
+            Publish this clip to your connected accounts now, or schedule it.
           </DialogDescription>
         </DialogHeader>
 
@@ -186,16 +225,51 @@ export function ShareDialog({ clip }: { clip: Clip }) {
         )}
 
         {connections && (
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+              <RadioGroup
+                aria-label="When to post"
+                className={SEGMENT_GROUP}
+                value={when}
+                onValueChange={(next) => {
+                  setWhen(next as "now" | "later");
+                  setNowMs(Date.now());
+                }}
+              >
+                <Radio.Root value="now" className={SEGMENT_ITEM}>
+                  Now
+                </Radio.Root>
+                <Radio.Root value="later" className={SEGMENT_ITEM}>
+                  Later
+                </Radio.Root>
+              </RadioGroup>
+              {when === "later" && (
+                <Input
+                  type="datetime-local"
+                  aria-label="Post at"
+                  value={scheduleValue}
+                  min={toLocalInputValue(new Date(nowMs))}
+                  onChange={(e) => {
+                    setScheduleValue(e.target.value);
+                    setNowMs(Date.now());
+                  }}
+                  aria-invalid={scheduleInvalid}
+                  className="w-auto"
+                />
+              )}
+            </div>
+            {when === "later" && (
+              <p className="text-xs text-muted-foreground">
+                {scheduleInvalid
+                  ? "Pick a time in the future."
+                  : "VidClipper posts at this time, so keep the app running until then."}
+              </p>
+            )}
             <Button
               onClick={submitPublish}
-              disabled={publishing || selectedCount === 0}
+              disabled={publishing || selectedCount === 0 || scheduleInvalid}
             >
-              {publishing
-                ? "Publishing…"
-                : selectedCount > 0
-                  ? `Publish to ${selectedCount} ${selectedCount === 1 ? "Platform" : "Platforms"}`
-                  : "Publish"}
+              {submitLabel}
             </Button>
             <div aria-live="polite">
               {publishError && (
@@ -208,7 +282,7 @@ export function ShareDialog({ clip }: { clip: Clip }) {
         {jobs && jobs.length > 0 && (
           <div className="flex flex-col gap-2 border-t pt-4" aria-live="polite">
             {jobs.map((job) => (
-              <div key={job.id} className="flex items-center gap-2 text-sm">
+              <div key={job.id} className="flex min-h-7 items-center gap-2 text-sm">
                 <Badge
                   variant={
                     job.status === "completed"
@@ -218,9 +292,24 @@ export function ShareDialog({ clip }: { clip: Clip }) {
                         : "secondary"
                   }
                 >
-                  {PUBLISH_STATUS_LABELS[job.status]}
+                  {isAwaitingSchedule(job) ? "Scheduled" : PUBLISH_STATUS_LABELS[job.status]}
                 </Badge>
                 <span>{TARGET_LABELS[job.target]}</span>
+                {isAwaitingSchedule(job) && (
+                  <>
+                    <span className="text-muted-foreground">
+                      {formatScheduleTime(job.scheduled_at!)}
+                    </span>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      className="ml-auto"
+                      onClick={() => void cancel(job)}
+                    >
+                      Cancel
+                    </Button>
+                  </>
+                )}
                 {job.status === "completed" && job.external_url && (
                   <a
                     href={job.external_url}

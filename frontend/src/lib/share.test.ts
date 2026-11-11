@@ -12,6 +12,10 @@ import {
   isPublishable,
   publishableTargets,
   shouldContinuePollingPublishes,
+  defaultScheduleTime,
+  isAwaitingSchedule,
+  localInputToIso,
+  toLocalInputValue,
   type TargetSelection,
 } from "@/lib/share";
 
@@ -19,13 +23,15 @@ function conn(overrides: Partial<Connection> & Pick<Connection, "target">): Conn
   return { configured: true, redirect_uri: "", connected: true, can_publish: true, username: "user", ...overrides };
 }
 
-function job(status: PublishStatus, id = "j1"): PublishJob {
+function job(status: PublishStatus, id = "j1", scheduled_at: string | null = null): PublishJob {
   return {
     id,
+    clip_id: "c1",
     target: "youtube",
     status,
     external_url: null,
     error: null,
+    scheduled_at,
     created_at: "2026-01-01T00:00:00Z",
   };
 }
@@ -48,7 +54,7 @@ describe("target metadata", () => {
   });
 
   it("has a label for every publish status", () => {
-    for (const status of ["queued", "processing", "completed", "failed"] as const) {
+    for (const status of ["queued", "processing", "completed", "failed", "canceled"] as const) {
       expect(PUBLISH_STATUS_LABELS[status]).toBeTruthy();
     }
   });
@@ -161,5 +167,48 @@ describe("shouldContinuePollingPublishes", () => {
 
   it("has nothing to poll for an empty job list", () => {
     expect(shouldContinuePollingPublishes([], 0)).toBe(false);
+  });
+});
+
+describe("scheduled posts", () => {
+  const now = Date.parse("2026-11-11T12:00:00Z");
+  const later = "2026-11-11T15:00:00Z";
+  const earlier = "2026-11-11T09:00:00Z";
+
+  it("a queued post with a future time is awaiting its schedule", () => {
+    expect(isAwaitingSchedule(job("queued", "j1", later), now)).toBe(true);
+    expect(isAwaitingSchedule(job("queued", "j1", earlier), now)).toBe(false);
+    expect(isAwaitingSchedule(job("queued"), now)).toBe(false);
+    expect(isAwaitingSchedule(job("canceled", "j1", later), now)).toBe(false);
+  });
+
+  it("stops polling when the only pending posts are waiting for their time", () => {
+    expect(shouldContinuePollingPublishes([job("queued", "j1", later)], 0, now)).toBe(false);
+    expect(
+      shouldContinuePollingPublishes([job("queued", "j1", later), job("queued", "j2")], 0, now),
+    ).toBe(true);
+  });
+
+  it("canceled posts are settled", () => {
+    expect(shouldContinuePollingPublishes([job("canceled")], 0, now)).toBe(false);
+  });
+
+  it("round-trips a local datetime input value", () => {
+    const date = new Date(2026, 10, 12, 9, 30);
+    const value = toLocalInputValue(date);
+    expect(value).toBe("2026-11-12T09:30");
+    expect(localInputToIso(value)).toBe(date.toISOString());
+  });
+
+  it("rejects empty or malformed input values", () => {
+    expect(localInputToIso("")).toBeNull();
+    expect(localInputToIso("not a date")).toBeNull();
+  });
+
+  it("suggests the next full hour at least 30 minutes out", () => {
+    const at = (h: number, m: number) => new Date(2026, 10, 11, h, m);
+    expect(defaultScheduleTime(at(15, 10)).getHours()).toBe(16);
+    expect(defaultScheduleTime(at(15, 40)).getHours()).toBe(17);
+    expect(defaultScheduleTime(at(15, 40)).getMinutes()).toBe(0);
   });
 });

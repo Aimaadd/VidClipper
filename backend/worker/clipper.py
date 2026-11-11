@@ -42,13 +42,14 @@ Fake media path (settings.fake_media, E2E seam)
     Skips yt-dlp entirely and synthesizes a deterministic local clip with
     ffmpeg lavfi (testsrc2 + sine), then runs the same validation flow.
     render_spec is honored: the render pipeline consumes the fake source
-    like a downloaded one. NEVER enabled in production.
+    like a downloaded one. Test-only.
 
-Vertical render path (render_spec present)
-    A RenderSpec always means a 1080x1920 re-encode, so stream copy is never
-    an option: the section is downloaded frame-accurately (same command as
-    the re-encode fallback), optionally transcribed for captions, then run
-    through one local ffmpeg filtergraph encode (worker/render.py).
+Rendered path (render_spec present)
+    A RenderSpec always means a re-encode (1080x1920 vertical, or the
+    original frame plus a title), so stream copy is never an option: the
+    section is downloaded frame-accurately (same command as the re-encode
+    fallback), optionally transcribed for captions, then run through one
+    local ffmpeg filtergraph encode (worker/render.py, worker/title.py).
 """
 
 import json
@@ -63,7 +64,7 @@ from pathlib import Path
 
 from app.config import get_settings
 from app.rendering import RenderSpec
-from worker import captions, render
+from worker import captions, render, title
 
 logger = logging.getLogger(__name__)
 
@@ -439,8 +440,9 @@ def extract_clip(
     gone, oversized output) are raised immediately.
 
     With a render_spec: always downloads real frames (frame-accurate section,
-    never stream copy) and produces a 1080x1920 vertical render, optionally
-    with burned-in captions.
+    never stream copy) and re-encodes: a 1080x1920 vertical render, or the
+    original frame for the `original` layout, with burned-in captions and/or
+    a title.
 
     ``platform`` (clip.video.platform) picks the copy-path format selector:
     muxed-HLS providers (Twitch/Kick) prefer the muxed variant to avoid
@@ -462,7 +464,7 @@ def extract_clip(
     fake = get_settings().fake_media
 
     if render_spec is not None:
-        return _extract_vertical(
+        return _extract_rendered(
             source_url, start_seconds, end_seconds, output_dir, timeout, render_spec,
             fake=fake,
         )
@@ -735,7 +737,7 @@ def _extract_reencode(
     )
 
 
-def _extract_vertical(
+def _extract_rendered(
     source_url: str,
     start_seconds: float,
     end_seconds: float,
@@ -744,7 +746,7 @@ def _extract_vertical(
     spec: RenderSpec,
     fake: bool = False,
 ) -> ExtractionResult:
-    """Vertical 1080x1920 render: frame download -> captions -> one encode.
+    """Rendered clip: frame download -> captions/title -> one encode.
 
     In fake mode the downloaded section is replaced by a synthesized lavfi
     source; the render pipeline consumes it exactly like a real download.
@@ -792,24 +794,30 @@ def _extract_vertical(
         transcribe_seconds = round(time.monotonic() - transcribe_started, 3)
         transcribed = ass_path is not None
 
+    title_path: Path | None = None
+    if spec.title is not None:
+        out_w, out_h = render.output_size(spec, info.width, info.height)
+        title_path = title.write_title(spec.title, out_w, out_h, output_dir)
+
     output = output_dir / "clip.mp4"
     cmd = render.build_render_command(
-        source, output, spec, info.width, info.height, ass_path
+        source, output, spec, info.width, info.height, ass_path, title_path
     )
     logger.info(
-        "Rendering vertical clip: layout=%s captions=%s source=%dx%d",
-        spec.layout.value, spec.captions.enabled, info.width, info.height,
+        "Rendering clip: layout=%s captions=%s title=%s source=%dx%d",
+        spec.layout.value, spec.captions.enabled, spec.title is not None,
+        info.width, info.height,
     )
     try:
         returncode, _, stderr = _run_process(
             cmd, timeout=render.RENDER_TIMEOUT_SECONDS
         )
     except subprocess.TimeoutExpired as exc:
-        raise ClipExtractionError("Vertical render timed out", retryable=True) from exc
+        raise ClipExtractionError("Render timed out", retryable=True) from exc
     if returncode != 0 or not output.exists():
         tail = "\n".join(stderr.strip().splitlines()[-5:])
         raise ClipExtractionError(
-            "Vertical render failed", retryable=True, stderr_tail=tail
+            "Render failed", retryable=True, stderr_tail=tail
         )
     _validate_output(
         output,
@@ -819,7 +827,7 @@ def _extract_vertical(
     )
     return ExtractionResult(
         output=output,
-        mode="vertical",
+        mode="vertical" if spec.is_vertical else "overlay",
         download_seconds=download_seconds,
         process_seconds=time.monotonic() - process_started,
         output_bytes=output.stat().st_size,

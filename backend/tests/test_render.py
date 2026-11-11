@@ -26,6 +26,7 @@ from app.rendering import (
     Layout,
     Region,
     RenderSpec,
+    TitleSpec,
 )
 from worker import clipper, render
 from worker import main as worker_main
@@ -42,6 +43,9 @@ FULL_FRAME = Region(x=0.0, y=0.0, w=1.0, h=1.0)
 CAMERA_REGION = Region(x=0.7, y=0.65, w=0.28, h=0.33)
 
 
+VERTICAL_LAYOUTS = [layout for layout in Layout if layout != Layout.original]
+
+
 def spec_for(layout: Layout, captions_enabled: bool = False) -> RenderSpec:
     regions = {"screen": FULL_FRAME}
     if layout in (Layout.split, Layout.pip):
@@ -50,6 +54,8 @@ def spec_for(layout: Layout, captions_enabled: bool = False) -> RenderSpec:
         layout=layout,
         regions=regions,
         captions=CaptionSpec(enabled=captions_enabled),
+        # The original layout only exists to carry a title.
+        title=TitleSpec(text="Title") if layout == Layout.original else None,
     )
 
 
@@ -138,7 +144,7 @@ def test_command_is_argv_list_with_single_encode_and_faststart(layout):
     assert cmd[cmd.index("-c:a") + 1] == "aac"
 
 
-@pytest.mark.parametrize("layout", list(Layout))
+@pytest.mark.parametrize("layout", VERTICAL_LAYOUTS)
 def test_every_layout_targets_1080x1920(layout):
     graph = graph_of(command_for(layout))
     if layout == Layout.split:

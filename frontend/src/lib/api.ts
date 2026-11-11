@@ -55,7 +55,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
 
 /** Social platform a clip can be published to. */
 export type PublishTarget = "youtube" | "tiktok" | "x" | "instagram";
-export type PublishStatus = "queued" | "processing" | "completed" | "failed";
+export type PublishStatus = "queued" | "processing" | "completed" | "failed" | "canceled";
 
 export interface Connection {
   target: PublishTarget;
@@ -78,11 +78,24 @@ export interface PublishRequestTarget {
 
 export interface PublishJob {
   id: string;
+  clip_id: string;
   target: PublishTarget;
   status: PublishStatus;
   external_url: string | null;
   error: string | null;
+  /** Requested post time (ISO, UTC); null = posted right away. */
+  scheduled_at: string | null;
   created_at: string;
+}
+
+/** An upcoming scheduled post with enough of its clip to list it. */
+export interface ScheduledPublish extends PublishJob {
+  clip: {
+    id: string;
+    share_slug: string;
+    title: string | null;
+    thumbnail_url: string | null;
+  };
 }
 
 export class ApiError extends Error {
@@ -181,14 +194,24 @@ export function listConnections(): Promise<Connection[]> {
   return request<Connection[]>("/api/connections");
 }
 
+/** `scheduledAt` (ISO with offset) posts later instead of right away. */
 export function publishClip(
   clipId: string,
   targets: PublishRequestTarget[],
+  scheduledAt?: string | null,
 ): Promise<PublishJob[]> {
   return request<PublishJob[]>(`/api/clips/${clipId}/publish`, {
     method: "POST",
-    body: JSON.stringify({ targets }),
+    body: JSON.stringify({ targets, ...(scheduledAt ? { scheduled_at: scheduledAt } : {}) }),
   });
+}
+
+export function listScheduledPublishes(): Promise<ScheduledPublish[]> {
+  return request<ScheduledPublish[]>("/api/publishes/scheduled");
+}
+
+export function cancelPublish(publishJobId: string): Promise<PublishJob> {
+  return request<PublishJob>(`/api/publishes/${publishJobId}/cancel`, { method: "POST" });
 }
 
 export function listClipPublishes(clipId: string): Promise<PublishJob[]> {

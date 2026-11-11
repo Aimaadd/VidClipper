@@ -10,9 +10,11 @@ import {
   defaultOutputState,
   defaultRegions,
   isOutputReady,
+  isTitleValid,
   isRegionValid,
   missingRegions,
   moveRegion,
+  normalizeTitle,
   regionAspect,
   regionFromPixels,
   regionToPixels,
@@ -455,6 +457,8 @@ describe("renderSpecFromState", () => {
       },
       captionsEnabled: true,
       captionPreset: "karaoke_bottom",
+      titleText: "",
+      titlePosition: "top",
     };
     expect(renderSpecFromState(state)).toEqual({
       layout: "split",
@@ -489,5 +493,51 @@ describe("renderSpecFromState", () => {
     expect(rounded).toEqual({ x: 0.3333, y: 0.3333, w: 0.6667, h: 0.6667 });
     // Backend rejects x + w > 1.0001; rounding must not push past it.
     expect(rounded.x + rounded.w).toBeLessThanOrEqual(1.0001);
+  });
+});
+
+describe("title", () => {
+  const vertical: OutputState = {
+    ...defaultOutputState(),
+    mode: "vertical",
+    layout: "fill",
+    regions: { screen: { x: 0, y: 0, w: 1, h: 1 } },
+  };
+
+  it("normalizes whitespace like the backend", () => {
+    expect(normalizeTitle("  Best   play\n\n of the  night ")).toBe("Best play\nof the night");
+    expect(normalizeTitle("   \n ")).toBeNull();
+  });
+
+  it("an untitled original clip keeps the stream-copy path", () => {
+    expect(renderSpecFromState({ ...defaultOutputState(), titleText: "   " })).toBeNull();
+  });
+
+  it("a titled original clip is sent as the original layout", () => {
+    const spec = renderSpecFromState({
+      ...defaultOutputState(),
+      titleText: "Big moment",
+      titlePosition: "bottom",
+    });
+    expect(spec).toEqual({
+      layout: "original",
+      regions: {},
+      captions: { enabled: false, preset: "bold_center" },
+      title: { text: "Big moment", position: "bottom" },
+    });
+  });
+
+  it("vertical clips carry the title alongside captions", () => {
+    const spec = renderSpecFromState({ ...vertical, titleText: "Hi" });
+    expect(spec?.title).toEqual({ text: "Hi", position: "top" });
+    expect(spec?.captions.enabled).toBe(true);
+    expect(renderSpecFromState(vertical)?.title).toBeUndefined();
+  });
+
+  it("more than three lines blocks submission", () => {
+    const state = { ...defaultOutputState(), titleText: "a\nb\nc\nd" };
+    expect(isTitleValid(state.titleText)).toBe(false);
+    expect(isOutputReady(state)).toBe(false);
+    expect(renderSpecFromState(state)).toBeNull();
   });
 });

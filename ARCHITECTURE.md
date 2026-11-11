@@ -16,9 +16,10 @@ Browser ── Next.js (localhost:3000)
 Next.js (App Router), TypeScript, Tailwind, shadcn/ui.
 
 - URL input, embedded player, timeline and timestamp selection
-- vertical layout and caption options
+- vertical layout, caption and title options, with live previews
 - clip status polling, player and download
 - clip pages (`/c/{slug}`), My Clips (ids kept in localStorage)
+- publish dialog (now or scheduled), Scheduled page
 - Accounts page for connecting publishing platforms
 
 ## Backend (`backend/app`)
@@ -26,7 +27,9 @@ Next.js (App Router), TypeScript, Tailwind, shadcn/ui.
 FastAPI, SQLAlchemy, Alembic, PostgreSQL.
 
 - source resolution (yt-dlp metadata, cached in `videos`)
-- clip and publish job creation: inserting a `queued` row is the enqueue
+- clip and publish job creation: inserting a `queued` row is the enqueue;
+  a scheduled post is a publish job whose `available_at` is the requested time
+- scheduled post list and cancel
 - clip reads, including a batch read for My Clips
 - clip files from the media folder at `/media/clips/{id}.mp4|jpg`
   (range requests, download disposition)
@@ -40,6 +43,8 @@ Python, yt-dlp, FFmpeg, faster-whisper.
 - claims the oldest runnable `queued` job with
   `SELECT ... FOR UPDATE SKIP LOCKED`
 - retrieves only the needed media segments, processes, validates
+- renders vertical layouts, captions (faster-whisper) and titles as one
+  ffmpeg encode; titles and captions are `.ass` subtitles burned in by libass
 - saves the clip and thumbnail atomically into the media folder
 - publishes clips to connected platforms
 - retries transient failures with backoff (3 attempts); a heartbeat keeps

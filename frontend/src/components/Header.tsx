@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 
 const NAV = [
   { href: "/history", label: "My Clips" },
+  { href: "/scheduled", label: "Scheduled" },
   { href: "/accounts", label: "Accounts" },
 ] as const;
 

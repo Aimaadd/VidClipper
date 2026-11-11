@@ -5,8 +5,9 @@ link, pick your in/out points, get an MP4 in seconds. The whole video is
 never downloaded: the worker fetches only the HLS/DASH segments covering
 the requested range (`yt-dlp --download-sections` + `ffmpeg`).
 
-Also included: vertical 9:16 layouts with burned-in auto-captions, and
-publishing to YouTube Shorts, TikTok, X and Instagram Reels.
+Also included: vertical 9:16 layouts with burned-in auto-captions, title
+text over the video, and publishing (now or scheduled) to YouTube Shorts,
+TikTok, X and Instagram Reels.
 
 VidClipper is a local, single-user app: no accounts, no hosting.
 

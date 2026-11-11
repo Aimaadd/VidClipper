@@ -74,3 +74,26 @@ def test_infinite_bounds_rejected(client, db_session, video):
     )
     assert resp.status_code == 422
     assert db_session.query(ClipJob).count() == 0
+
+
+def test_original_clip_with_a_title_is_stored(client, db_session, video):
+    spec = {"layout": "original", "title": {"text": "  Best play  ", "position": "bottom"}}
+    resp = client.post(CLIPS_URL, json={**_body(video), "render_spec": spec})
+    assert resp.status_code == 201
+    stored = db_session.get(ClipJob, resp.json()["id"]).render_spec
+    assert stored["layout"] == "original"
+    assert stored["title"] == {"text": "Best play", "position": "bottom"}
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"layout": "original"},  # nothing to render
+        {"layout": "original", "title": {"text": "   "}},
+        {"layout": "original", "title": {"text": "Hi"}, "captions": {"enabled": True}},
+    ],
+)
+def test_invalid_title_specs_are_422(client, db_session, video, spec):
+    resp = client.post(CLIPS_URL, json={**_body(video), "render_spec": spec})
+    assert resp.status_code == 422
+    assert db_session.query(ClipJob).count() == 0

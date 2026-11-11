@@ -37,6 +37,8 @@ class ClipStatus(str, enum.Enum):
     processing = "processing"
     completed = "completed"
     failed = "failed"
+    # Publish jobs only: a scheduled post withdrawn before it ran.
+    canceled = "canceled"
 
 
 class PublishTarget(str, enum.Enum):
@@ -137,6 +139,12 @@ class PublishJob(Base):
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     available_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+    # When the user asked for the post to go out (None = right away). The
+    # queue runs it via available_at, which retries may push later; this
+    # keeps the requested time for display.
+    scheduled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
     )
     processing_started_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True

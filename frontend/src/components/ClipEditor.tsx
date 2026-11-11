@@ -283,7 +283,9 @@ export function ClipEditor({ video }: Props) {
             <p className="text-center text-xs text-muted-foreground">
               {output.mode === "vertical"
                 ? "Vertical clips are re-encoded to 1080×1920 and take a little longer to process."
-                : "Clips keep original quality and may include a few extra seconds around your selection."}
+                : output.titleText.trim()
+                  ? "Titled clips are re-encoded at the original size and take a little longer to process."
+                  : "Clips keep original quality and may include a few extra seconds around your selection."}
             </p>
             <div aria-live="polite">
               {error && <Alert variant="error">{error}</Alert>}

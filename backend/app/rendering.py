@@ -1,13 +1,14 @@
-"""Shared render-spec contract for vertical (9:16) clips with captions.
+"""Shared render-spec contract for rendered clips: vertical (9:16) layouts,
+captions and a title overlay.
 
 This is the single source of truth for the request/DB/worker boundary:
 - the API validates incoming ClipCreateRequest.render_spec against it,
 - it is stored verbatim on ClipJob.render_spec (JSON),
-- the worker reads it back to build the ffmpeg filtergraph and captions.
+- the worker reads it back to build the ffmpeg filtergraph and overlays.
 
-A null render_spec means "original passthrough" (16:9 stream-copy path,
-the pre-existing behavior). A present render_spec always means a vertical
-re-encode.
+A null render_spec means "original passthrough" (16:9 stream-copy path). A
+present render_spec always means a re-encode: a vertical layout, or the
+`original` layout, which keeps the source frame and only adds a title.
 
 Region coordinates are normalized to [0, 1] relative to the SOURCE video's
 width/height, so they are resolution-independent and the frontend can draw
@@ -16,7 +17,7 @@ them on a preview frame of any size.
 
 import enum
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 # Output canvas. 1080x1920 is the standard TikTok/Reels/Shorts vertical frame.
 OUTPUT_WIDTH = 1080
@@ -24,6 +25,8 @@ OUTPUT_HEIGHT = 1920
 
 
 class Layout(str, enum.Enum):
+    # keep the source frame as-is; only overlays (the title) are rendered
+    original = "original"
     # facecam on top, gameplay below (classic Twitch vertical)
     split = "split"
     # gameplay fills the frame, facecam as a picture-in-picture overlay
@@ -45,6 +48,7 @@ SCREEN = "screen"  # gameplay / main content
 CAMERA = "camera"  # facecam / webcam
 
 _REQUIRED_REGIONS: dict[Layout, tuple[str, ...]] = {
+    Layout.original: (),
     Layout.split: (SCREEN, CAMERA),
     Layout.pip: (SCREEN, CAMERA),
     Layout.fill: (SCREEN,),
@@ -72,12 +76,41 @@ class CaptionSpec(BaseModel):
     preset: CaptionPreset = CaptionPreset.bold_center
 
 
+class TitlePosition(str, enum.Enum):
+    top = "top"
+    center = "center"
+    bottom = "bottom"
+
+
+TITLE_MAX_CHARS = 100
+TITLE_MAX_LINES = 3
+
+
+class TitleSpec(BaseModel):
+    """Text burned over the whole clip."""
+
+    text: str = Field(max_length=TITLE_MAX_CHARS)
+    position: TitlePosition = TitlePosition.top
+
+    @field_validator("text")
+    @classmethod
+    def _normalize_text(cls, value: str) -> str:
+        lines = [" ".join(line.split()) for line in value.splitlines()]
+        lines = [line for line in lines if line]
+        if not lines:
+            raise ValueError("title text is empty")
+        if len(lines) > TITLE_MAX_LINES:
+            raise ValueError(f"title is limited to {TITLE_MAX_LINES} lines")
+        return "\n".join(lines)
+
+
 class RenderSpec(BaseModel):
-    """Vertical render configuration. Presence implies a 9:16 re-encode."""
+    """Render configuration. Presence implies a re-encode."""
 
     layout: Layout
     regions: dict[str, Region] = Field(default_factory=dict)
     captions: CaptionSpec = Field(default_factory=CaptionSpec)
+    title: TitleSpec | None = None
 
     @model_validator(mode="after")
     def _regions_match_layout(self) -> "RenderSpec":
@@ -88,6 +121,21 @@ class RenderSpec(BaseModel):
                 f"layout '{self.layout.value}' requires region(s): {', '.join(missing)}"
             )
         return self
+
+    @model_validator(mode="after")
+    def _original_needs_an_overlay(self) -> "RenderSpec":
+        # Captions are styled for the 9:16 canvas; an original-layout render
+        # exists only to add a title (otherwise send no render_spec at all).
+        if self.layout == Layout.original:
+            if self.captions.enabled:
+                raise ValueError("captions require a vertical layout")
+            if self.title is None:
+                raise ValueError("the original layout requires a title")
+        return self
+
+    @property
+    def is_vertical(self) -> bool:
+        return self.layout != Layout.original
 
     @property
     def pip_corner(self) -> str:

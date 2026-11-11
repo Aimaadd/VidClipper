@@ -1,4 +1,4 @@
-"""Build the single-pass ffmpeg command for vertical (9:16) renders.
+"""Build the single-pass ffmpeg command for rendered clips.
 
 Pure command construction — no subprocess runs here. clipper.py executes the
 returned argv with its process-group runner and validates the output, so all
@@ -10,9 +10,10 @@ Every layout produces one filtergraph and ONE encode pass:
     fill   region fit to width, blurred scaled-to-cover copy behind it
     split  camera slot stacked on top of the screen slot (vstack)
     pip    screen covers the canvas, camera overlaid small in a corner
+    original  the source frame unchanged (only overlays are added)
 
-Caption burn-in (the `ass` filter) is appended to the same graph so captions
-never cost a second encode.
+Caption and title burn-in (`ass` filters) are appended to the same graph so
+overlays never cost a second encode.
 """
 
 from pathlib import Path
@@ -101,6 +102,19 @@ def _cover(px: tuple[int, int, int, int], slot_w: int, slot_h: int) -> str:
     )
 
 
+def output_size(spec: RenderSpec, src_w: int, src_h: int) -> tuple[int, int]:
+    """Pixel size of the rendered clip: the 9:16 canvas for vertical layouts,
+    the source size (rounded down to even, as yuv420p requires) otherwise."""
+    if spec.is_vertical:
+        return OUTPUT_WIDTH, OUTPUT_HEIGHT
+    return max(2, src_w - src_w % 2), max(2, src_h - src_h % 2)
+
+
+def _graph_original(spec: RenderSpec, src_w: int, src_h: int) -> list[str]:
+    w, h = output_size(spec, src_w, src_h)
+    return [f"[0:v]crop={w}:{h}:0:0,setsar=1[vout]"]
+
+
 def _graph_crop(spec: RenderSpec, src_w: int, src_h: int) -> list[str]:
     px = region_to_pixels(spec.regions[SCREEN], src_w, src_h)
     return [f"[0:v]{_cover(px, OUTPUT_WIDTH, OUTPUT_HEIGHT)}[vout]"]
@@ -146,6 +160,7 @@ def _graph_pip(spec: RenderSpec, src_w: int, src_h: int) -> list[str]:
 
 
 _GRAPH_BUILDERS = {
+    Layout.original: _graph_original,
     Layout.crop: _graph_crop,
     Layout.fill: _graph_fill,
     Layout.split: _graph_split,
@@ -164,14 +179,20 @@ def _escape_filter_path(path: Path) -> str:
 
 
 def build_filtergraph(
-    spec: RenderSpec, src_w: int, src_h: int, ass_path: Path | None = None
+    spec: RenderSpec,
+    src_w: int,
+    src_h: int,
+    ass_path: Path | None = None,
+    title_path: Path | None = None,
 ) -> tuple[str, str]:
-    """Return (filter_complex string, output pad label)."""
+    """Return (filter_complex string, output pad label). The title is drawn
+    after the captions so it stays on top where they meet."""
     chains = _GRAPH_BUILDERS[spec.layout](spec, src_w, src_h)
     label = "vout"
-    if ass_path is not None:
-        chains.append(f"[vout]ass=filename={_escape_filter_path(ass_path)}[vcap]")
-        label = "vcap"
+    for path, next_label in ((ass_path, "vcap"), (title_path, "vtitle")):
+        if path is not None:
+            chains.append(f"[{label}]ass=filename={_escape_filter_path(path)}[{next_label}]")
+            label = next_label
     return ";".join(chains), label
 
 
@@ -182,9 +203,10 @@ def build_render_command(
     src_w: int,
     src_h: int,
     ass_path: Path | None = None,
+    title_path: Path | None = None,
 ) -> list[str]:
-    """Full ffmpeg argv: source clip -> 1080x1920 H.264/AAC faststart MP4."""
-    graph, label = build_filtergraph(spec, src_w, src_h, ass_path)
+    """Full ffmpeg argv: source clip -> rendered H.264/AAC faststart MP4."""
+    graph, label = build_filtergraph(spec, src_w, src_h, ass_path, title_path)
     return [
         "ffmpeg",
         "-y",

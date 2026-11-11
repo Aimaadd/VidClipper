@@ -39,9 +39,10 @@ export const DEFAULT_TIKTOK_PRIVACY: TikTokPrivacy = "PUBLIC_TO_EVERYONE";
 
 export const PUBLISH_STATUS_LABELS: Record<PublishStatus, string> = {
   queued: "Queued",
-  processing: "Processing",
-  completed: "Ready",
+  processing: "Publishing",
+  completed: "Posted",
   failed: "Failed",
+  canceled: "Canceled",
 };
 
 /**
@@ -113,19 +114,64 @@ export const PUBLISH_POLL_INTERVAL_MS = 2_000;
 export const PUBLISH_POLL_TIMEOUT_MS = 2 * 60_000;
 
 export function isPublishSettled(status: PublishStatus): boolean {
-  return status === "completed" || status === "failed";
+  return status === "completed" || status === "failed" || status === "canceled";
+}
+
+/** Queued for a time that hasn't come yet. */
+export function isAwaitingSchedule(job: PublishJob, now: number = Date.now()): boolean {
+  return (
+    job.status === "queued" &&
+    job.scheduled_at !== null &&
+    new Date(job.scheduled_at).getTime() > now
+  );
 }
 
 /**
- * Publish polling continues while at least one job is still pending and the
- * timeout cutoff has not been reached. An empty job list has nothing to
- * poll for.
+ * Publish polling continues while at least one job is actually running (not
+ * finished, not waiting for its scheduled time) and the timeout cutoff has
+ * not been reached. An empty job list has nothing to poll for.
  */
 export function shouldContinuePollingPublishes(
   jobs: readonly PublishJob[],
   elapsedMs: number,
+  now: number = Date.now(),
 ): boolean {
-  if (jobs.length === 0) return false;
-  if (jobs.every((j) => isPublishSettled(j.status))) return false;
+  const active = jobs.filter((j) => !isPublishSettled(j.status) && !isAwaitingSchedule(j, now));
+  if (active.length === 0) return false;
   return elapsedMs < PUBLISH_POLL_TIMEOUT_MS;
+}
+
+/** `<input type="datetime-local">` value -> ISO instant (UTC) for the API. */
+export function localInputToIso(value: string): string | null {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+/** A Date as a `<input type="datetime-local">` value in local time. */
+export function toLocalInputValue(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+    `T${pad(date.getHours())}:${pad(date.getMinutes())}`
+  );
+}
+
+/** Default schedule suggestion: the next full hour, at least 30 minutes out. */
+export function defaultScheduleTime(now: Date = new Date()): Date {
+  const next = new Date(now.getTime() + 30 * 60_000);
+  next.setMinutes(0, 0, 0);
+  next.setHours(next.getHours() + 1);
+  return next;
+}
+
+/** e.g. "Thu, Nov 12, 9:00 AM" in the browser's locale and time zone. */
+export function formatScheduleTime(iso: string): string {
+  return new Date(iso).toLocaleString(undefined, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
 }

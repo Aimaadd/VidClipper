@@ -3,6 +3,7 @@
 import Image from "next/image";
 import { useEffect, useState } from "react";
 
+import { TitleOverlay } from "@/components/TitleOverlay";
 import { frameUrl } from "@/lib/api";
 import {
   previewSlots,
@@ -15,6 +16,7 @@ import {
   type CaptionPreset,
   type Region,
   type Regions,
+  type TitlePosition,
   type VerticalLayout,
 } from "@/lib/render-spec";
 import { cn } from "@/lib/utils";
@@ -27,7 +29,13 @@ interface Props {
   regions: Regions;
   captionsEnabled: boolean;
   captionPreset: CaptionPreset;
+  /** Normalized title text; null when there is no title. */
+  title: string | null;
+  titlePosition: TitlePosition;
 }
+
+const PREVIEW_HEIGHT = 260;
+const PREVIEW_WIDTH = PREVIEW_HEIGHT * (OUTPUT_WIDTH / OUTPUT_HEIGHT);
 
 /**
  * Live 9:16 composite of the chosen layout, built from the same still frame
@@ -42,6 +50,8 @@ export function LayoutPreview({
   regions,
   captionsEnabled,
   captionPreset,
+  title,
+  titlePosition,
 }: Props) {
   // Same debounce as RegionEditor: no frame request per slider tick, and a
   // failed load retries whenever the URL changes.
@@ -65,8 +75,8 @@ export function LayoutPreview({
       <div
         role="img"
         aria-label="Preview of the vertical layout, composed from a still frame"
-        className="relative h-[260px] shrink-0 overflow-hidden rounded-lg border bg-muted select-none"
-        style={{ width: 260 * (OUTPUT_WIDTH / OUTPUT_HEIGHT) }}
+        className="relative shrink-0 overflow-hidden rounded-lg border bg-muted select-none"
+        style={{ width: PREVIEW_WIDTH, height: PREVIEW_HEIGHT }}
       >
         {previewSlots(layout, regions).map((slot) => (
           <SlotView
@@ -79,6 +89,14 @@ export function LayoutPreview({
           />
         ))}
         {captionsEnabled && <CaptionSample preset={captionPreset} />}
+        {title && (
+          <TitleOverlay
+            text={title}
+            position={titlePosition}
+            width={PREVIEW_WIDTH}
+            height={PREVIEW_HEIGHT}
+          />
+        )}
       </div>
     </div>
   );

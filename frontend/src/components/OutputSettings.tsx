@@ -3,18 +3,33 @@
 import { Radio } from "@base-ui/react/radio";
 import { RadioGroup } from "@base-ui/react/radio-group";
 
+import Image from "next/image";
+
 import { LayoutPreview } from "@/components/LayoutPreview";
 import { RegionEditor } from "@/components/RegionEditor";
+import { TitleOverlay } from "@/components/TitleOverlay";
 import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
+import { frameUrl } from "@/lib/api";
 import {
   CAPTION_PRESET_OPTIONS,
   LAYOUT_OPTIONS,
+  TITLE_MAX_CHARS,
+  TITLE_MAX_LINES,
+  TITLE_POSITION_OPTIONS,
+  isTitleValid,
   missingRegions,
+  normalizeTitle,
   regionsForLayout,
   type CaptionPreset,
   type OutputState,
+  type TitlePosition,
   type VerticalLayout,
 } from "@/lib/render-spec";
+
+/** Original-format title preview size (16:9), in CSS pixels. */
+const ORIGINAL_PREVIEW_WIDTH = 320;
+const ORIGINAL_PREVIEW_HEIGHT = 180;
 
 /** Shared item style for the segmented (single-choice pill) controls. */
 const SEGMENT_ITEM =
@@ -33,6 +48,8 @@ interface Props {
 export function OutputSettings({ videoId, startSeconds, value, onChange }: Props) {
   const missing =
     value.mode === "vertical" ? missingRegions(value.layout, value.regions) : [];
+  const title = normalizeTitle(value.titleText);
+  const titleValid = isTitleValid(value.titleText);
 
   return (
     <div className="flex flex-col gap-4">
@@ -53,6 +70,60 @@ export function OutputSettings({ videoId, startSeconds, value, onChange }: Props
             Vertical (9:16)
           </Radio.Root>
         </RadioGroup>
+      </div>
+
+      <div className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <label htmlFor="clip-title" className="text-sm font-medium">
+            Title{" "}
+            <span className="font-normal text-muted-foreground">— optional, shown over the whole clip</span>
+          </label>
+          {title && (
+            <RadioGroup
+              aria-label="Title position"
+              className={SEGMENT_GROUP}
+              value={value.titlePosition}
+              onValueChange={(position) =>
+                onChange({ ...value, titlePosition: position as TitlePosition })
+              }
+            >
+              {TITLE_POSITION_OPTIONS.map((opt) => (
+                <Radio.Root key={opt.value} value={opt.value} className={SEGMENT_ITEM}>
+                  {opt.label}
+                </Radio.Root>
+              ))}
+            </RadioGroup>
+          )}
+        </div>
+        <Textarea
+          id="clip-title"
+          rows={2}
+          maxLength={TITLE_MAX_CHARS}
+          value={value.titleText}
+          onChange={(e) => onChange({ ...value, titleText: e.target.value })}
+          placeholder="e.g. He did NOT see that coming"
+          aria-invalid={!titleValid}
+          aria-describedby="clip-title-hint"
+        />
+        <p
+          id="clip-title-hint"
+          aria-live="polite"
+          className={titleValid ? "text-xs text-muted-foreground" : "text-xs text-destructive"}
+        >
+          {!titleValid
+            ? `Keep the title to ${TITLE_MAX_LINES} lines.`
+            : value.mode === "original" && title
+              ? "Adding a title re-encodes the clip instead of copying it."
+              : `Up to ${TITLE_MAX_LINES} lines.`}
+        </p>
+        {value.mode === "original" && title && (
+          <OriginalTitlePreview
+            videoId={videoId}
+            time={startSeconds}
+            title={title}
+            position={value.titlePosition}
+          />
+        )}
       </div>
 
       {value.mode === "vertical" && (
@@ -139,6 +210,8 @@ export function OutputSettings({ videoId, startSeconds, value, onChange }: Props
               regions={value.regions}
               captionsEnabled={value.captionsEnabled}
               captionPreset={value.captionPreset}
+              title={title}
+              titlePosition={value.titlePosition}
             />
           </div>
 
@@ -152,6 +225,44 @@ export function OutputSettings({ videoId, startSeconds, value, onChange }: Props
           </div>
         </>
       )}
+    </div>
+  );
+}
+
+/** The clip's first frame at 16:9 with the title drawn over it. */
+function OriginalTitlePreview({
+  videoId,
+  time,
+  title,
+  position,
+}: {
+  videoId: string;
+  time: number;
+  title: string;
+  position: TitlePosition;
+}) {
+  return (
+    <div
+      role="img"
+      aria-label="Preview of the title over the clip's first frame"
+      className="relative overflow-hidden rounded-lg border bg-muted select-none"
+      style={{ width: ORIGINAL_PREVIEW_WIDTH, height: ORIGINAL_PREVIEW_HEIGHT }}
+    >
+      <Image
+        src={frameUrl(videoId, time)}
+        alt=""
+        width={ORIGINAL_PREVIEW_WIDTH}
+        height={ORIGINAL_PREVIEW_HEIGHT}
+        unoptimized
+        draggable={false}
+        className="pointer-events-none h-full w-full object-cover"
+      />
+      <TitleOverlay
+        text={title}
+        position={position}
+        width={ORIGINAL_PREVIEW_WIDTH}
+        height={ORIGINAL_PREVIEW_HEIGHT}
+      />
     </div>
   );
 }

@@ -1,6 +1,6 @@
-from datetime import datetime
+from datetime import datetime, timezone
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.models import ClipStatus, Platform, PublishTarget
 from app.rendering import RenderSpec
@@ -85,14 +85,41 @@ class PublishTargetIn(BaseModel):
 
 class PublishCreateRequest(BaseModel):
     targets: list[PublishTargetIn] = Field(min_length=1, max_length=4)
+    # Post at this time instead of right away. Must carry a UTC offset so
+    # the browser's local time is unambiguous.
+    scheduled_at: datetime | None = None
+
+    @field_validator("scheduled_at")
+    @classmethod
+    def _require_timezone(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        if value.utcoffset() is None:
+            raise ValueError("scheduled_at needs a timezone offset")
+        return value.astimezone(timezone.utc)
 
 
 class PublishJobOut(BaseModel):
     id: str
+    clip_id: str
     target: PublishTarget
     status: ClipStatus
     external_url: str | None = None
     error: str | None = None
+    scheduled_at: datetime | None = None
     created_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class ScheduledClipOut(BaseModel):
+    id: str
+    share_slug: str
+    title: str | None
+    thumbnail_url: str | None
+
+
+class ScheduledPublishOut(PublishJobOut):
+    """An upcoming scheduled post, with enough of its clip to list it."""
+
+    clip: ScheduledClipOut
