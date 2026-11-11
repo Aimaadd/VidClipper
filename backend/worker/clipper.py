@@ -142,8 +142,10 @@ MUXED_HLS_PLATFORMS = frozenset({"twitch", "kick"})
 # offers both at the same height), maximizing how often the copy path sticks.
 FORMAT_SORT = "res:1080,vcodec:h264,acodec:aac"
 
-# Re-encode path keeps the pre-P0-8 selection: codecs don't matter because
-# everything is transcoded to h264/aac anyway.
+# Re-encode path: everything is transcoded to h264/aac afterwards, but the
+# download still goes through FORMAT_SORT. Unsorted, yt-dlp can rank an
+# experimental YouTube VP9 HLS rendition highest, and cutting a section out
+# of it yields audio only ("Produced clip has no video stream").
 REENCODE_FORMAT = "bv*[height<=1080]+ba/b[height<=1080]/b"
 
 # Codecs that stream-copy cleanly into MP4 and play in all modern browsers.
@@ -695,6 +697,7 @@ def _download_section_frames(
         "--download-sections", section,
         "--force-keyframes-at-cuts",
         "-f", REENCODE_FORMAT,
+        "-S", FORMAT_SORT,
         "--merge-output-format", "mp4",
         "--remux-video", "mp4",
         "--downloader-args", FFMPEG_INPUT_ARGS,

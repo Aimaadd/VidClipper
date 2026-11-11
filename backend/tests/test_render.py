@@ -298,6 +298,7 @@ def test_render_spec_takes_vertical_path_never_stream_copy(runner, no_captions, 
     assert "--force-keyframes-at-cuts" in dl
     assert dl[dl.index("--download-sections") + 1] == UNPADDED_SECTION
     assert dl[dl.index("-f") + 1] == clipper.REENCODE_FORMAT  # never the copy format
+    assert dl[dl.index("-S") + 1] == clipper.FORMAT_SORT
 
     # One local ffmpeg encode with the vertical filtergraph.
     ffmpeg_calls = runner.calls_for("ffmpeg")

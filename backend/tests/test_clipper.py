@@ -285,6 +285,9 @@ def test_retryable_copy_failure_falls_back_to_reencode(runner, tmp_path):
     assert reencode[section_idx + 1] == UNPADDED_SECTION  # no padding when precise
     fmt_idx = reencode.index("-f")
     assert reencode[fmt_idx + 1] == clipper.REENCODE_FORMAT
+    # h264-first sort: unsorted, YouTube's experimental VP9 HLS can win and
+    # its sections come back audio-only.
+    assert reencode[reencode.index("-S") + 1] == clipper.FORMAT_SORT
     dl_args = [reencode[i + 1] for i, a in enumerate(reencode) if a == "--downloader-args"]
     assert "ffmpeg_o:-preset veryfast -movflags +faststart" in dl_args
     assert "ffmpeg_i:-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5" in dl_args
