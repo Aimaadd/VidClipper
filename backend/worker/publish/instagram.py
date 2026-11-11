@@ -1,8 +1,9 @@
 """Instagram publisher: Graph API Reels via a media container.
 
-Pull-based: Instagram fetches the video from req.clip_public_url (served by
-this API, so API_PUBLIC_URL must be publicly reachable, e.g. an HTTPS
-tunnel), so nothing is uploaded from the worker. Flow: create a
+Pull-based: Instagram fetches the video from req.clip_public_url, so
+nothing is uploaded from the worker. Instagram Login apps cannot use
+Meta's resumable upload, so the clip URL (MEDIA_PUBLIC_URL, else
+API_PUBLIC_URL) must be publicly reachable over HTTPS. Flow: create a
 REELS container -> poll its status_code until FINISHED -> media_publish.
 
 Requires an Instagram Business/Creator account (req.account_id is the IG

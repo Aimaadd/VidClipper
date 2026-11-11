@@ -12,7 +12,9 @@ router = APIRouter(tags=["media"])
 _CACHE_CONTROL = "public, max-age=31536000, immutable"
 
 
-@router.get("/media/clips/{name}")
+# HEAD too: platforms that fetch the clip themselves (Instagram) may probe
+# it before downloading.
+@router.api_route("/media/clips/{name}", methods=["GET", "HEAD"])
 def get_media(name: str, download: bool = False) -> FileResponse:
     key = f"clips/{name}"
     try:

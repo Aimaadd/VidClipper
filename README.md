@@ -41,6 +41,13 @@ To publish, open **Accounts** and click **Connect**; the page walks you
 through creating each platform's OAuth app. Details:
 [docs/PUBLISHING-SETUP.md](docs/PUBLISHING-SETUP.md).
 
+## Run it on a private VPS
+
+To keep VidClipper running all the time (scheduled posts go out even when
+your computer is off) while staying reachable only from your own devices,
+follow [docs/VPS-SETUP.md](docs/VPS-SETUP.md). It uses Tailscale, so the
+server has no open ports on the internet.
+
 ## Layout
 
 - `frontend/`: Next.js (App Router, Tailwind, shadcn/ui). Embedded player,

@@ -55,3 +55,12 @@ def media_url(key: str | None, *, download: bool = False) -> str | None:
         return None
     url = f"{get_settings().api_public_url.rstrip('/')}/media/{key}"
     return f"{url}?download=1" if download else url
+
+
+def public_media_url(key: str | None) -> str | None:
+    """URL a platform's servers fetch the clip from (Instagram)."""
+    if not key:
+        return None
+    settings = get_settings()
+    base = settings.media_public_url or settings.api_public_url
+    return f"{base.rstrip('/')}/media/{key}"

@@ -1,0 +1,37 @@
+# Two entrances, both bound to 127.0.0.1 on the VPS (docker-compose.prod.yml)
+# and published only through Tailscale (docs/VPS-SETUP.md). TLS is handled by
+# Tailscale, so Caddy speaks plain HTTP here.
+
+{
+	admin off
+	auto_https off
+}
+
+# :80 -> host 127.0.0.1:8080, the private app (tailscale serve).
+# One origin for everything: the browser calls /api and /media directly.
+:80 {
+	encode zstd gzip
+	@backend path /api/* /media/* /healthz
+	handle @backend {
+		reverse_proxy api:8000
+	}
+	handle {
+		reverse_proxy frontend:3000
+	}
+}
+
+# :81 -> host 127.0.0.1:8081, clip files only. Exists for Instagram, which
+# downloads the video itself; expose it with Tailscale Funnel only if you
+# publish to Instagram. Nothing else is reachable here.
+:81 {
+	@clip {
+		method GET HEAD
+		path_regexp ^/media/clips/[0-9a-f-]{36}\.mp4$
+	}
+	handle @clip {
+		reverse_proxy api:8000
+	}
+	handle {
+		respond 404
+	}
+}

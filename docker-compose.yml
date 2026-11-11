@@ -45,10 +45,16 @@ services:
       X_CLIENT_SECRET: ${X_CLIENT_SECRET:-}
       INSTAGRAM_APP_ID: ${INSTAGRAM_APP_ID:-}
       INSTAGRAM_APP_SECRET: ${INSTAGRAM_APP_SECRET:-}
+      # Optional HMAC key for OAuth state (defaults to each client secret).
+      STATE_SIGNING_SECRET: ${STATE_SIGNING_SECRET:-}
       # Where the API is reachable; clip URLs and OAuth callbacks use it.
       # Set it to an HTTPS tunnel address for Instagram/TikTok.
       API_PUBLIC_URL: ${API_PUBLIC_URL:-http://localhost:8000}
       FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost:3000}
+      # Public base Instagram downloads clips from (defaults to API_PUBLIC_URL).
+      MEDIA_PUBLIC_URL: ${MEDIA_PUBLIC_URL:-}
+      # Extra yt-dlp arguments, e.g. a proxy or cookies for YouTube.
+      YTDLP_EXTRA_ARGS: ${YTDLP_EXTRA_ARGS:-}
       # Delete clip files after this many days (0 = keep forever).
       CLIP_RETENTION_DAYS: ${CLIP_RETENTION_DAYS:-0}
       # E2E seam: FAKE_MEDIA=1 makes resolve deterministic and swaps

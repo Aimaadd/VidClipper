@@ -1,0 +1,67 @@
+# VPS overlay, used together with the base file:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+#
+# (deploy/deploy.sh runs exactly that). Differences from local development:
+# - nothing listens on a public interface: Postgres and the API lose their
+#   published ports, and the only entrances are Caddy on 127.0.0.1, which
+#   Tailscale publishes to your private network (docs/VPS-SETUP.md);
+# - the frontend runs as a production container behind Caddy, on the same
+#   origin as the API;
+# - a real database password, settings from .env, and automatic restarts.
+#
+# `!reset` needs Docker Compose v2.24.4 or newer.
+
+services:
+  postgres:
+    ports: !reset []
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    restart: unless-stopped
+
+  api:
+    ports: !reset []
+    environment: &prod_backend_env
+      DATABASE_URL: postgresql+psycopg://vidclipper:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/vidclipper
+      API_PUBLIC_URL: ${PUBLIC_URL:?set PUBLIC_URL in .env}
+      FRONTEND_BASE_URL: ${PUBLIC_URL:?set PUBLIC_URL in .env}
+      CORS_ORIGINS: ${PUBLIC_URL:?set PUBLIC_URL in .env}
+    volumes:
+      # Optional files referenced from YTDLP_EXTRA_ARGS, e.g.
+      # --cookies /config/youtube-cookies.txt (see docs/VPS-SETUP.md).
+      # Writable: yt-dlp saves refreshed cookies back to the file.
+      - ./config:/config
+    restart: unless-stopped
+
+  worker:
+    environment: *prod_backend_env
+    volumes:
+      - ./config:/config
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        # Same origin: the browser calls /api and /media on the app's address.
+        NEXT_PUBLIC_API_URL: ""
+    environment:
+      # Server-side rendering can't use relative URLs; reach the API directly.
+      API_INTERNAL_URL: http://api:8000
+    depends_on:
+      - api
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+    ports:
+      # Loopback only. `tailscale serve` publishes 8080 on your tailnet;
+      # 8081 (clip files only) is published with Tailscale Funnel only if
+      # you post to Instagram.
+      - "127.0.0.1:8080:80"
+      - "127.0.0.1:8081:81"
+    depends_on:
+      - api
+      - frontend
+    restart: unless-stopped

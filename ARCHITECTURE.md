@@ -57,6 +57,12 @@ Python, yt-dlp, FFmpeg, faster-whisper.
 - `pot-provider`: YouTube proof-of-origin token server for yt-dlp
 - `api` and `worker`: one image, sharing the `media` volume
 
+On a VPS, `docker-compose.prod.yml` is layered on top (docs/VPS-SETUP.md):
+no published ports except Caddy on 127.0.0.1, a production frontend
+container on the same origin as the API, and Tailscale publishing the app
+privately. Caddy's second entrance (127.0.0.1:8081) serves only
+`/media/clips/{id}.mp4`, for Instagram, which downloads clips itself.
+
 ## Critical properties
 
 Jobs must be idempotent and safe to run again after a crash.

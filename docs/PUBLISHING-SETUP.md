@@ -31,6 +31,10 @@ How it works:
 A platform can connect once both of its credentials are set. Restart the
 backend after editing `.env`: `docker compose up -d api worker`.
 
+On a VPS set up with [VPS-SETUP.md](VPS-SETUP.md), the private Tailscale
+address is already HTTPS, so no tunnel is needed (Instagram still needs the
+public clip entrance from that guide's step 14).
+
 **Instagram and TikTok need HTTPS.** They reject plain-http callback URLs,
 localhost included, and Instagram downloads the clip from the API itself. Run
 an HTTPS tunnel to the API (for example

@@ -1,7 +1,13 @@
 import type { RenderSpec } from "@/lib/render-spec";
 
+/** API base for the browser. Empty string = same origin (the VPS setup,
+ * where Caddy routes /api and /media to the API). */
 export const API_URL =
   process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+
+/** API base for server-side rendering, which can't use a relative URL
+ * (in Docker: http://api:8000). Falls back to the browser base. */
+export const SERVER_API_URL = process.env.API_INTERNAL_URL || API_URL;
 
 export type { RenderSpec } from "@/lib/render-spec";
 

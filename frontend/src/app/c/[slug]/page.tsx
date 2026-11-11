@@ -8,7 +8,7 @@ import { SharedClipPlayer } from "@/components/SharedClipPlayer";
 import { ShareProcessing } from "@/components/ShareProcessing";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { API_URL, type Clip } from "@/lib/api";
+import { SERVER_API_URL, type Clip } from "@/lib/api";
 import { formatTime } from "@/lib/format";
 
 interface PageProps {
@@ -25,7 +25,7 @@ type ShareFetchResult =
 // revalidate: 60 keeps responses in the data cache across requests.
 const fetchClip = cache(async (slug: string): Promise<ShareFetchResult> => {
   try {
-    const res = await fetch(`${API_URL}/api/clips/share/${slug}`, {
+    const res = await fetch(`${SERVER_API_URL}/api/clips/share/${slug}`, {
       next: { revalidate: 60 },
       // A stalled API must not hang the page render indefinitely.
       signal: AbortSignal.timeout(5000),

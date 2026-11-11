@@ -20,3 +20,8 @@ backend/data/
 # Misc
 .DS_Store
 *.log
+
+# VPS: optional yt-dlp files (cookies) and local database backups
+config/*
+!config/README
+backups/

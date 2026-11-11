@@ -61,3 +61,22 @@ def test_save_is_atomic_and_overwrites(media_dir, tmp_path):
     storage.save(src, key)
     assert storage.path_for(key).read_bytes() == b"second"
     assert not list(storage.path_for(key).parent.glob(".*partial"))
+
+
+def test_public_media_url_prefers_the_dedicated_base(monkeypatch):
+    from app.config import get_settings
+
+    key = storage.clip_key(str(uuid.uuid4()))
+    assert storage.public_media_url(key) == f"http://localhost:8000/media/{key}"
+    monkeypatch.setattr(get_settings(), "media_public_url", "https://box.example.ts.net:8443/")
+    assert storage.public_media_url(key) == f"https://box.example.ts.net:8443/media/{key}"
+    # Links shown in the app keep using the private address.
+    assert storage.media_url(key).startswith("http://localhost:8000/")
+    assert storage.public_media_url(None) is None
+
+
+def test_head_reports_the_file_without_a_body(client, clip_file):
+    resp = client.head(f"/media/clips/{clip_file}.mp4")
+    assert resp.status_code == 200
+    assert resp.headers["content-length"] == "10"
+    assert resp.content == b""

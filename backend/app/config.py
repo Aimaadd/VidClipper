@@ -33,6 +33,10 @@ class Settings(BaseSettings):
     # from it, so set it to an HTTPS tunnel address when a platform needs one
     # (Instagram/TikTok callbacks; Instagram also fetches the clip from it).
     api_public_url: str = "http://localhost:8000"
+    # Base URL Instagram downloads clips from (it can't receive uploads and
+    # fetches the file itself). Only /media/clips/* needs to be reachable
+    # there; defaults to api_public_url. See docs/VPS-SETUP.md.
+    media_public_url: str | None = None
     # Where to send the browser after a connect flow completes.
     frontend_base_url: str = "http://localhost:3000"
 

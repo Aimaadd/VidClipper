@@ -313,7 +313,7 @@ def process_publish_job(publish_job_id: str) -> None:
         title = job.title or (clip.video.title or "VidClipper clip")
         caption = job.caption or ""
         privacy = job.privacy or "private"
-        public_url = storage.media_url(clip.media_key)
+        public_url = storage.public_media_url(clip.media_key)
         try:
             access_token, account_id = _resolve_publish_token(job, db)
         except PublishError as exc:
