@@ -1,5 +1,8 @@
 # VidClipper
 
+> [!WARNING]
+> **No longer maintained.** This repository is shared for reference only and is no longer actively maintained.
+
 Clip any moment from YouTube, Twitch or Kick on your own machine: paste a
 link, pick your in/out points, get an MP4 in seconds. The whole video is
 never downloaded: the worker fetches only the HLS/DASH segments covering
